@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Testing
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Local environment / secrets — never commit
+.env
+tokens.json
+
+# Memgraph data directory (if using a bind mount instead of the named volume)
+memgraph_data/
+
+# OS / editor noise
+.DS_Store
+.idea/
+.vscode/
