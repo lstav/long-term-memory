@@ -1,5 +1,6 @@
 services:
   memgraph:
+    restart: unless-stopped
     image: memgraph/memgraph:latest
     ports:
       - "${LTPM_MEMGRAPH_PORT:-7687}:7687"
