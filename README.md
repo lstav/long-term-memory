@@ -7,7 +7,8 @@ It stores knowledge as a **property graph** (nodes + typed, directed edges) in
 
 ```
   Your client (OpenCode, OpenWebUI, ...)     any client, any harness
-                 │  LTPM_USER_ID + LTPM_AUTH_TOKEN (per client, per config)
+                 │  stdio:  LTPM_USER_ID + LTPM_AUTH_TOKEN
+                 │  remote: Authorization: Bearer <token>
                  ▼
         ┌─────────────────────┐        ┌────────────────────┐
         │   LTPM MCP server   │───────▶│      Memgraph      │
@@ -80,6 +81,62 @@ LTPM_USER_ID=alice LTPM_AUTH_TOKEN=<that-token> fastmcp run servers/long_term_me
 }
 ```
 
+## Remote mode (HTTP) — sharing one memory across machines
+
+Instead of stdio, run the server as a **remote MCP endpoint** so any number
+of machines (OpenCode, OpenWebUI, …) share the same memory graph over HTTP,
+authenticated per request with the same token store:
+
+```
+ Client on machine A ─┐
+ Client on machine B ─┼─▶  POST /memory/mcp   Authorization: Bearer <token>
+ Client on machine C ─┘        │  401 gate (fail-closed, pre-MCP)
+                               │  token → tenant (per request)
+                               ▼
+                          Memgraph (owner_id scoping)
+```
+
+Run it (repo root, venv active):
+
+```bash
+python http_server.py        # serves http://0.0.0.0:9293/memory/mcp
+# or: HOST=127.0.0.1 PORT=9301 python http_server.py
+```
+
+Or mount `memory_http_server` in your own FastAPI/ASGI hub — see
+[docs/REMOTE-MEMORY.md](docs/REMOTE-MEMORY.md) for both patterns.
+
+### Register in OpenCode (remote)
+
+Replace the `local` block above with:
+
+```json
+{
+  "mcp": {
+    "memory": {
+      "type": "remote",
+      "url": "http://127.0.0.1:9293/memory/mcp",
+      "headers": { "Authorization": "Bearer <token>" },
+      "oauth": false,
+      "enabled": true
+    }
+  }
+}
+```
+
+- `oauth: false` matters: without it, OpenCode attempts an OAuth login flow
+  when a remote server answers 401.
+- From another machine, point the `url` at that host's reachable name — e.g.
+  over Tailscale: `http://<box-tailscale-name>:9293/memory/mcp`
+  (WireGuard already encrypts the traffic).
+- OpenWebUI: set the MCP server URL to the same endpoint and add the header
+  `Authorization: Bearer <token>`.
+
+Every request without a valid `Authorization: Bearer <token>` gets an HTTP
+401 before any MCP processing. The token *is* the identity (same store as
+stdio mode), so a client can never act as someone else — and all clients
+using tokens for the same user see one shared graph.
+
 ## Tools
 
 | Tool             | What it does                                                        |
@@ -95,8 +152,9 @@ LTPM_USER_ID=alice LTPM_AUTH_TOKEN=<that-token> fastmcp run servers/long_term_me
 | `search_nodes`   | Case-insensitive keyword search across node values                   |
 | `execute_cypher` | Raw Cypher. **Must reference `$owner_id`** (auto-bound) or it is refused |
 
-None of the tools take a user parameter — the tenant is fixed at connection
-time, so a client cannot act as anyone else.
+None of the tools take a user parameter — the tenant is resolved per request
+(HTTP bearer token) or per process (stdio credentials), so a client cannot
+act as anyone else.
 
 ## Token administration
 
@@ -123,6 +181,8 @@ The suite:
 - `test_isolation.py` — cross-tenant isolation (no read/update/link across tenants)
 - `test_auth.py` — token-store validation (fail-closed)
 - `test_bootstrap.py` — process bootstrap from client-supplied credentials
+- `test_http_tenant.py` — remote-mode bearer auth: 401 gate, header parsing,
+  per-request tenant resolution, fail-closed paths (no Memgraph needed)
 
 > **Note:** `LTPM_TOKENS_FILE` is set to a temp path inside tests, so your
 > real token store in `~/.config/ltpm/` is never touched by the test suite.
@@ -131,9 +191,13 @@ The suite:
 
 ```
 ├── servers/
-│   ├── long_term_memory.py   # the MCP server (identity, core API, tools)
+│   ├── long_term_memory.py   # the MCP server (identity, core API, tools,
+│   │                         #   stdio + HTTP per-request tenant modes)
 │   └── ltpm_admin.py         # token issue / revoke / list
-├── tests/                    # pytest suite (integration, isolation, auth)
+├── http_server.py            # optional standalone HTTP host (remote mode)
+├── scripts/smoke_memory.sh   # live smoke: 401 gate + round trip (self-cleans)
+├── docs/REMOTE-MEMORY.md     # remote mode: mounting, client configs, ops
+├── tests/                    # pytest suite (integration, isolation, auth, HTTP)
 ├── docker-compose.yml        # Memgraph (named volume, optional host port)
 └── .env.example              # configuration template
 ```

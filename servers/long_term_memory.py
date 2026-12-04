@@ -25,6 +25,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 from fastmcp import FastMCP
+from fastmcp.server.dependencies import get_http_request
 from neo4j import GraphDatabase
 from neo4j.graph import Node, Relationship
 
@@ -105,6 +106,86 @@ def bootstrap_tenant() -> str:
             "LTPM_USER_ID and LTPM_AUTH_TOKEN"
         )
     return authenticate(user_id, token)
+
+
+# --------------------------------------------------------------------------
+# Per-request tenant resolution (HTTP mode)
+# --------------------------------------------------------------------------
+
+
+def token_owner(token: str) -> str:
+    """Resolve a bearer token to its owning user_id from the server-held store.
+
+    Fail-closed: raises LTPMAuthError if the token is empty/unknown or the
+    store cannot be read. The token *is* the identity — the caller cannot
+    claim a different user.
+    """
+    if not token:
+        raise LTPMAuthError("empty LTPM token")
+    store = _load_tokens()
+    owner = store.get(token)
+    if owner is None:
+        raise LTPMAuthError("unknown LTPM token")
+    return owner
+
+
+def bearer_token(header_value: str | None) -> str | None:
+    """Extract the token from an 'Authorization: Bearer <token>' header value.
+
+    Returns None when the header is missing or not a Bearer scheme.
+    """
+    if not header_value:
+        return None
+    scheme, _, token = header_value.partition(" ")
+    if scheme.lower() != "bearer" or not token.strip():
+        return None
+    return token.strip()
+
+
+def resolve_tenant_http() -> str:
+    """Resolve the calling tenant from the active HTTP request.
+
+    Reads the Authorization header of the in-flight request and validates the
+    bearer token against the server-held store. Raises LTPMAuthError (which
+    surfaces to the client as a failed call) on any problem — fail-closed.
+    """
+    request = get_http_request()
+    return token_owner(bearer_token(request.headers.get("authorization")))
+
+
+class LTPMTenantGate:
+    """ASGI middleware: 401 unless 'Authorization: Bearer <valid token>' is set.
+
+    Gives clients a real HTTP 401 (instead of a tool-level error) for
+    missing/unknown tokens, before any MCP request is processed.
+    """
+
+    def __init__(self, app) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] == "http":
+            try:
+                headers = {
+                    k.decode("latin-1").lower(): v.decode("latin-1")
+                    for k, v in scope.get("headers", [])
+                }
+                token_owner(bearer_token(headers.get("authorization")))
+            except LTPMAuthError:
+                body = b'{"error":"unauthorized"}'
+                await send(
+                    {
+                        "type": "http.response.start",
+                        "status": 401,
+                        "headers": [
+                            (b"content-type", b"application/json"),
+                            (b"content-length", str(len(body)).encode()),
+                        ],
+                    }
+                )
+                await send({"type": "http.response.body", "body": body})
+                return
+        await self.app(scope, receive, send)
 
 
 # --------------------------------------------------------------------------
@@ -357,13 +438,18 @@ def execute_cypher(user_id: str, query: str, params: dict | None = None) -> list
 
 
 # --------------------------------------------------------------------------
-# MCP layer — thin wrappers bound to ONE tenant for the lifetime of the
-# process. The harness sets the tenant via the LTPM_USER_ID env var (stdio)
-# or via the connection identity (SSE, phase 2).
+# MCP layer — thin wrappers over the core API. The tenant is supplied per
+# call by a resolve_tenant() strategy: per-request (HTTP mode, bearer token)
+# or process-bound (stdio mode, env credentials).
 # --------------------------------------------------------------------------
 
 
-def build_server(user_id: str) -> FastMCP:
+def build_server(resolve_tenant) -> FastMCP:
+    """Build the MCP server.
+
+    resolve_tenant: zero-arg callable returning the tenant user_id for the
+    current request — per-request (HTTP mode) or process-bound (stdio mode).
+    """
     server = FastMCP(
         name="Long-Term Persistent Memory",
         instructions=(
@@ -378,29 +464,29 @@ def build_server(user_id: str) -> FastMCP:
     @server.tool(name="create_node")
     def tool_create_node(label: str | None = None, properties: dict | None = None) -> str:
         """Create a memory node (optional label, JSON properties). Returns the node id."""
-        return core.create_node(user_id, label, properties)
+        return core.create_node(resolve_tenant(), label, properties)
 
     @server.tool(name="update_node")
     def tool_update_node(node_id: str, properties: dict) -> int:
         """Merge properties into an existing node. Returns 1 on success, 0 if not found."""
-        return core.update_node(user_id, node_id, properties)
+        return core.update_node(resolve_tenant(), node_id, properties)
 
     @server.tool(name="delete_node")
     def tool_delete_node(node_id: str) -> int:
         """Delete a node and its attached edges. Returns 1 on success, 0 if not found."""
-        return core.delete_node(user_id, node_id)
+        return core.delete_node(resolve_tenant(), node_id)
 
     @server.tool(name="get_node")
     def tool_get_node(node_id: str) -> dict | None:
         """Get a node's label and properties by id, or null if it does not exist."""
-        return core.get_node(user_id, node_id)
+        return core.get_node(resolve_tenant(), node_id)
 
     @server.tool(name="create_edge")
     def tool_create_edge(
         source_id: str, target_id: str, edge_type: str, properties: dict | None = None
     ) -> bool:
         """Create a typed, directed edge between two of your nodes (e.g. PART_OF, RELATED_TO)."""
-        return core.create_edge(user_id, source_id, target_id, edge_type, properties)
+        return core.create_edge(resolve_tenant(), source_id, target_id, edge_type, properties)
 
     @server.tool(name="delete_edge")
     def tool_delete_edge(
@@ -410,41 +496,47 @@ def build_server(user_id: str) -> FastMCP:
         direction: str = "outgoing",
     ) -> int:
         """Delete typed edge(s) between two nodes. direction: outgoing, incoming, or both."""
-        return core.delete_edge(user_id, source_id, target_id, edge_type, direction)
+        return core.delete_edge(resolve_tenant(), source_id, target_id, edge_type, direction)
 
     @server.tool(name="query_nodes")
     def tool_query_nodes(
         label: str | None = None, property_filters: dict | None = None
     ) -> list[dict]:
         """List your nodes, optionally filtered by label and property equality."""
-        return core.query_nodes(user_id, label, property_filters)
+        return core.query_nodes(resolve_tenant(), label, property_filters)
 
     @server.tool(name="get_neighbors")
     def tool_get_neighbors(
         node_id: str, edge_type: str | None = None, direction: str = "outgoing"
     ) -> list[dict]:
         """One-hop traversal from a node, optionally by edge type and direction."""
-        return core.get_neighbors(user_id, node_id, edge_type, direction)
+        return core.get_neighbors(resolve_tenant(), node_id, edge_type, direction)
 
     @server.tool(name="search_nodes")
     def tool_search_nodes(keyword: str) -> list[dict]:
         """Case-insensitive keyword search across the text of your nodes."""
-        return core.search_nodes(user_id, keyword)
+        return core.search_nodes(resolve_tenant(), keyword)
 
     @server.tool(name="execute_cypher")
     def tool_execute_cypher(query: str, params: dict | None = None) -> list[dict]:
         """Advanced raw Cypher. MUST reference $owner_id in the query (auto-bound to you)."""
-        return core.execute_cypher(user_id, query, params)
+        return core.execute_cypher(resolve_tenant(), query, params)
 
     return server
 
 
-# Identity: supplied by the CLIENT's configuration (LTPM_USER_ID +
-# LTPM_AUTH_TOKEN), validated fail-closed against the server-held token store.
-# Invalid credentials -> the process refuses to start. No credentials -> no
-# server object (per-connection identity for shared apps is the next phase).
+# HTTP mode: per-request tenant (Authorization: Bearer token), validated
+# against the server-held token store. The gate (401s) is applied where the
+# http app is built — see http_server.py, or mount it in your own ASGI app.
+memory_http_server = build_server(resolve_tenant_http)
+
+# Stdio mode: process-bound tenant from the client's configuration
+# (LTPM_USER_ID + LTPM_AUTH_TOKEN), validated fail-closed against the
+# server-held token store. Invalid credentials -> the process refuses to
+# start (eager check at import, as before).
 if os.environ.get("LTPM_USER_ID") or os.environ.get("LTPM_AUTH_TOKEN"):
-    memory_mcp = build_server(bootstrap_tenant())
+    _stdio_owner = bootstrap_tenant()
+    memory_mcp = build_server(lambda: _stdio_owner)
 else:
     memory_mcp = None
 
