@@ -49,6 +49,32 @@ the next poll.
 | `GET /api/graph` | full snapshot: nodes (+island), edges, islands; 401/503 |
 | `GET /api/graph/changed?etag=` | `{"changed": bool, "etag": str}` — etag is a sha256 over the FULL canonical graph content (ids, labels, types, all properties), so property-only edits flip it too |
 
+## Options (Animation & views)
+
+All options are checkboxes in the sidebar's **Animation & views** section;
+each one persists per browser and defaults to **off** (plain behavior):
+
+| Option | What it does |
+|---|---|
+| **Hub glow** | nodes glow/scale with their degree; edge thickness scales with endpoint degree — hubs light up instantly |
+| **Live pulse** | new nodes pulse with an expanding ring, deleted nodes flash a fading ghost — you see memory changes as they happen (works even while the layout is paused) |
+| **Island orbit** | whole islands revolve around the global center (adjacent islands counter-rotate); Pause freezes it, Reset zeroes it |
+| **Path finder** | click node A, then node B → the shortest path is highlighted (orange), everything else dims; click empty space or Esc to clear |
+| **Focus mode** | double-click a node → the view collapses to its ego network (node centered, neighbors in ring 1); Esc / dbl-click background exits. (Double-click zoom is disabled in focus mode.) |
+| **Minimap** | corner overview with all visible nodes + the current viewport rectangle; click/drag it to pan the main view |
+| **Temporal replay** | slider + play button to scrub through recorded graph states (see below) |
+| **Edge types** | collapsible list of edge types present in the graph with counts; uncheck to hide a type's edges everywhere (persists) |
+
+### Temporal replay semantics
+
+The viewer server keeps a **bounded, in-memory, per-tenant ring buffer** of
+graph states (recorded whenever the content etag changes while the server is
+running). Replay scrubs through those states — it is *not* durable history:
+it starts empty at server start and is lost on restart. Bound it with the
+`LTPM_VIEWER_HISTORY` env var (default 500 states). While replaying, live
+polling continues in the background; **Live** (or turning the option off)
+returns to the current graph.
+
 ## Scale notes & tuning knobs
 
 | Layer | Mechanism | Comfortable to |

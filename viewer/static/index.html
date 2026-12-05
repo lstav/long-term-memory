@@ -30,6 +30,24 @@
       <button id="reset-f" class="float-btn" title="reset nodes to default layout">↺</button>
       <button id="titles-f" class="float-btn" title="show / hide node titles">Aa</button>
       <button id="dark-f" class="float-btn" title="toggle dark mode">◐</button>
+      <button id="bar-opts-toggle" class="pill" title="show / hide the option pills">⋯</button>
+      <span id="bar-opts" style="display:contents">
+      <span class="bar-sep"></span>
+      <button id="pill-glow" class="pill" title="hub glow">Glow</button>
+      <button id="pill-pulse" class="pill" title="live pulse">Pulse</button>
+      <button id="pill-orbit" class="pill" title="island orbit">Orbit</button>
+      <button id="pill-path" class="pill" title="path finder">Path</button>
+      <button id="pill-focus" class="pill" title="focus mode">Focus</button>
+      <button id="pill-minimap" class="pill" title="minimap">Map</button>
+      <button id="pill-replay" class="pill" title="temporal replay">Replay</button>
+      <button id="pill-types" class="pill" title="edge type filters">Types</button>
+      <span id="bar-replay" style="display:none">
+        <input id="bar-slider" type="range" min="0" max="0" value="0">
+        <button id="bar-play" class="float-btn" title="play / pause replay">▶</button>
+        <button id="bar-live" class="float-btn" title="back to live">Live</button>
+      </span>
+      <div id="bar-types" style="display:none"></div>
+      </span>
     </div>
     <aside class="sidebar">
       <div class="sidebar-header">
@@ -72,10 +90,31 @@
 
       <section class="control">
         <div class="control-head">
-          <h3>Layout</h3>
+          <h3>Animation &amp; views</h3>
           <div>
             <button id="layout-toggle" class="linklike">⏸ Pause</button>
             <button id="reset" class="linklike" title="reset nodes to their default layout">↺ Reset</button>
+          </div>
+        </div>
+        <label class="checkrow"><input id="opt-glow" type="checkbox"> Hub glow</label>
+        <label class="checkrow"><input id="opt-pulse" type="checkbox"> Live pulse</label>
+        <label class="checkrow"><input id="opt-orbit" type="checkbox"> Island orbit</label>
+        <label class="checkrow"><input id="opt-path" type="checkbox"> Path finder</label>
+        <label class="checkrow"><input id="opt-focus" type="checkbox"> Focus mode <span class="muted">(dbl-click a node)</span></label>
+        <label class="checkrow"><input id="opt-minimap" type="checkbox"> Minimap</label>
+        <label class="checkrow"><input id="opt-replay" type="checkbox"> Temporal replay</label>
+        <details id="edge-types-box">
+          <summary class="muted">Edge types</summary>
+          <div id="edge-type-list" class="edge-type-list"></div>
+        </details>
+        <div id="replay-controls" style="display:none">
+          <input id="replay-slider" type="range" min="0" max="0" value="0">
+          <div class="authrow">
+            <span id="replay-label" class="muted">—</span>
+            <span>
+              <button id="replay-play" class="linklike">▶</button>
+              <button id="replay-live" class="linklike">Live</button>
+            </span>
           </div>
         </div>
       </section>
@@ -99,12 +138,13 @@
       <canvas id="graph"></canvas>
       <div id="reconnecting" class="banner" style="display:none">reconnecting…</div>
       <div id="empty" class="empty" style="display:none"></div>
+      <canvas id="minimap" width="180" height="140" style="display:none"></canvas>
     </main>
 
     <aside id="detail" class="detail" style="display:none"></aside>
   </div>
 
   <script src="vendor/d3.min.js"></script>
-  <script src="app.js?v=8"></script>
+  <script src="app.js?v=11"></script>
 </body>
 </html>

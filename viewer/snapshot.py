@@ -110,9 +110,15 @@ def etag_for(user_id: str) -> str:
     return compute_etag(*fetch_graph(user_id))
 
 
-def build_snapshot(user_id: str) -> dict:
-    """The public /api/graph payload (see spec API contract)."""
-    nodes, edges = fetch_graph(user_id)
+def build_snapshot(user_id: str, nodes: list[dict] | None = None,
+                   edges: list[dict] | None = None) -> dict:
+    """The public /api/graph payload (see spec API contract).
+
+    nodes/edges may be supplied pre-fetched (e.g. by the history recorder)
+    to avoid a second round trip.
+    """
+    if nodes is None or edges is None:
+        nodes, edges = fetch_graph(user_id)
     islands, mapping = compute_islands(nodes, edges)
     for node in nodes:
         node["island"] = mapping[node["id"]]

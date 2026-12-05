@@ -14,6 +14,9 @@ const BIG_GRAPH = 2000;       // ...when visible node count exceeds this
 const ROTATION_SPEED = 0.12;  // rad/s — slow per-island spin (own axis)
 const RING_GAP = 60;          // px between BFS-depth rings inside an island
 const RING_STRENGTH = 0.3;    // pull toward the ring radius (tuning knob)
+const ORBIT_SPEED = 0.06;     // rad/s — island orbit mode (slower than spin)
+const PULSE_MS = 1200;        // live-diff pulse/ghost lifetime
+const OPT_NAMES = ["glow", "pulse", "orbit", "path", "focus", "minimap", "replay"];
 
 // Canvas colors per theme (CSS vars can't be read from canvas, so they live
 // here; the DOM uses the matching CSS variables in style.css).
@@ -45,8 +48,20 @@ const state = {
   lastEtag: null,
   hiddenNodes: new Set(),
   sidebarOpen: localStorage.getItem("ltpm.viewer.sidebar") === "1",
+  barOptsOpen: localStorage.getItem("ltpm.viewer.baropts") !== "0",
   depthOf: new Map(),   // node id -> BFS depth from its island's hub
   anchors: new Map(),   // island id -> {x, y}
+  opts: Object.fromEntries(OPT_NAMES.map((n) => [n, localStorage.getItem("ltpm.viewer.opt." + n) === "1"])),
+  hiddenEdgeTypes: new Set(JSON.parse(localStorage.getItem("ltpm.viewer.hidedgetypes") || "[]")),
+  degreeOf: new Map(),        // node id -> incident edge count
+  pulses: new Map(),          // node id -> start time (live pulse)
+  ghosts: [],                 // {x, y, color, t0} (removed-node fade)
+  pathEnds: [],               // path-finder endpoints (0..2 ids)
+  pathNodes: new Set(),
+  pathEdges: new Set(),       // "minId|maxId" keys
+  focusId: null,
+  focusDepth: new Map(),      // node id -> 0 (ego) / 1 (neighbor)
+  replay: { on: false, states: [], idx: -1, playing: false, cache: new Map() },
 };
 
 let matchSet = null;     // Set of matching node ids; null = no active search
@@ -55,7 +70,8 @@ let zoomBehavior = null;
 let canvas = null, ctx = null, width = 0, height = 0, dpr = 1;
 let tickCap = 0, tickCount = 0;
 let searchTimer = null, pollTimer = null, booted = false, down = false;
-let rotPhase = 0, rotLast = 0, rotRAF = null;
+let rotPhase = 0, orbitPhase = 0, animLast = 0, animRAF = null;
+let miniView = null; // {cx, cy, k} world->minimap mapping
 
 // Each island spins slowly around its own axis (its anchor): adjacent
 // islands counter-rotate (gear-like). Pure display transform — simulation
@@ -66,33 +82,53 @@ function islandDir(islandId) {
 }
 
 function displayXY(n) {
+  let x = n.x - n.anchorX, y = n.y - n.anchorY;
   const th = rotPhase * islandDir(n.island);
-  if (th === 0) return { x: n.x, y: n.y };
-  const dx = n.x - n.anchorX, dy = n.y - n.anchorY;
-  const cos = Math.cos(th), sin = Math.sin(th);
-  return { x: n.anchorX + dx * cos - dy * sin, y: n.anchorY + dx * sin + dy * cos };
+  if (th !== 0) {
+    const c = Math.cos(th), s = Math.sin(th);
+    const rx = x * c - y * s, ry = x * s + y * c;
+    x = rx; y = ry;
+  }
+  if (state.opts.orbit) {
+    // orbit mode: the island's whole position revolves around the global center
+    const ph = orbitPhase * islandDir(n.island);
+    const c = Math.cos(ph), s = Math.sin(ph);
+    const ax = n.anchorX + x, ay = n.anchorY + y;
+    return { x: ax * c - ay * s, y: ax * s + ay * c };
+  }
+  return { x: n.anchorX + x, y: n.anchorY + y };
 }
 
-function rotationFrame(now) {
-  rotRAF = null;
-  if (!state.layoutRunning) return;
-  if (rotLast) rotPhase += ROTATION_SPEED * Math.min(0.1, (now - rotLast) / 1000);
-  rotLast = now;
+function animFrame(now) {
+  animRAF = null;
+  const moving = state.layoutRunning;
+  if (moving) {
+    if (animLast) {
+      const dt = Math.min(0.1, (now - animLast) / 1000);
+      rotPhase += ROTATION_SPEED * dt;
+      if (state.opts.orbit) orbitPhase += ORBIT_SPEED * dt;
+    }
+    animLast = now;
+  } else {
+    animLast = 0;
+  }
+  const effectsActive = pruneEffects(now);
   render();
-  rotRAF = requestAnimationFrame(rotationFrame);
+  if (moving || effectsActive) animRAF = requestAnimationFrame(animFrame);
 }
 
-function startRotationLoop() {
-  if (rotRAF === null && state.layoutRunning) {
-    rotLast = 0;
-    rotRAF = requestAnimationFrame(rotationFrame);
+function ensureAnimLoop() {
+  if (animRAF === null && (state.layoutRunning || state.pulses.size || state.ghosts.length)) {
+    animLast = 0;
+    animRAF = requestAnimationFrame(animFrame);
   }
 }
 
-function stopRotationLoop() {
-  if (rotRAF !== null) cancelAnimationFrame(rotRAF);
-  rotRAF = null;
-  rotLast = 0;
+// drop expired pulse/ghost entries; true while any remain
+function pruneEffects(now) {
+  for (const [id, t0] of state.pulses) if (now - t0 > PULSE_MS) state.pulses.delete(id);
+  if (state.ghosts.length) state.ghosts = state.ghosts.filter((g) => now - g.t0 <= PULSE_MS);
+  return state.pulses.size > 0 || state.ghosts.length > 0;
 }
 
 // ----------------------------------------------------------------- helpers
@@ -117,17 +153,46 @@ function nodeShown(n) {
 }
 
 function visibleNodes() {
+  if (state.focusId) {
+    return [...state.nodes.values()].filter((n) => state.focusDepth.has(n.id));
+  }
   return [...state.nodes.values()].filter(nodeShown);
 }
 
 function visibleEdges() {
   return state.edges.filter((e) => {
+    if (state.hiddenEdgeTypes.has(e.type)) return false;
+    if (state.focusId) return state.focusDepth.has(e.source) && state.focusDepth.has(e.target);
     const s = state.nodes.get(e.source), t = state.nodes.get(e.target);
     return s && t && nodeShown(s) && nodeShown(t);
   });
 }
 
-// --------------------------------------------------------------------- api
+function renderEdgeTypeList() {
+  const counts = new Map();
+  for (const e of state.edges) counts.set(e.type, (counts.get(e.type) || 0) + 1);
+  const types = [...counts.keys()].sort();
+  for (const boxId of ["edge-type-list", "bar-types"]) {
+    const box = document.getElementById(boxId);
+    if (!box) continue;
+    box.innerHTML = "";
+    for (const type of types) {
+      const row = el("label", { class: "checkrow" });
+      const cb = el("input", { type: "checkbox" });
+      cb.checked = !state.hiddenEdgeTypes.has(type);
+      cb.addEventListener("change", () => {
+        if (cb.checked) state.hiddenEdgeTypes.delete(type);
+        else state.hiddenEdgeTypes.add(type);
+        localStorage.setItem("ltpm.viewer.hidedgetypes", JSON.stringify([...state.hiddenEdgeTypes]));
+        updateSim(state.layoutRunning);
+        render();
+      });
+      row.append(cb);
+      row.append(el("span", {}, `${type} \u00d7${counts.get(type)}`));
+      box.append(row);
+    }
+  }
+}
 
 async function api(path) {
   const res = await fetch(path, { headers: { Authorization: `Bearer ${state.token}` } });
@@ -169,6 +234,7 @@ function bindLogin() {
 
 function enterApp(snap) {
   applySnapshot(snap);
+  if (state.opts.replay) startReplay();
   document.getElementById("login").style.display = "none";
   document.getElementById("app").style.display = "flex";
   document.getElementById("auth-tenant").textContent = state.tenant;
@@ -267,7 +333,10 @@ function forceRings() {
   function force(alpha) {
     for (let i = 0; i < nodes.length; ++i) {
       const n = nodes[i];
-      const target = (state.depthOf.get(n.id) ?? 0) * RING_GAP;
+      const depth = state.focusId
+        ? (state.focusDepth.get(n.id) ?? 0)
+        : (state.depthOf.get(n.id) ?? 0);
+      const target = depth * RING_GAP;
       const a = state.anchors.get(n.island) || { x: 0, y: 0 };
       const dx = n.x - a.x, dy = n.y - a.y;
       const r = Math.sqrt(dx * dx + dy * dy) || 1e-6;
@@ -297,6 +366,11 @@ function applySnapshot(snap) {
   state.edges = snap.edges.filter((e) => state.nodes.has(e.source) && state.nodes.has(e.target));
   state.anchors = anchors;
   state.depthOf = islandStructure(nodes, state.edges);
+  state.degreeOf = new Map();
+  for (const e of state.edges) {
+    state.degreeOf.set(e.source, (state.degreeOf.get(e.source) || 0) + 1);
+    state.degreeOf.set(e.target, (state.degreeOf.get(e.target) || 0) + 1);
+  }
   // existing nodes keep their positions; new nodes get the ring default
   const spots = ringPositions();
   for (const n of state.nodes.values()) {
@@ -311,8 +385,22 @@ function applySnapshot(snap) {
     state.selectedId = null;
     hideDetail();
   }
+  // live-diff pulse / ghosts (opt-in; after islandIdx is fresh so colors resolve)
+  if (state.opts.pulse) {
+    const now = performance.now();
+    for (const [id, old] of prev) {
+      if (!state.nodes.has(id)) {
+        state.ghosts.push({ x: old.x, y: old.y, color: colorFor(old.island), t0: now });
+      }
+    }
+    for (const id of state.nodes.keys()) {
+      if (!prev.has(id)) state.pulses.set(id, now);
+    }
+    ensureAnimLoop();
+  }
   renderIslandList();
   renderNodeList();
+  renderEdgeTypeList();
   updateEmpty();
   updateSim(state.layoutRunning);
   render();
@@ -374,6 +462,7 @@ function render() {
   if (!ctx) return;
   const t = state.transform;
   const pal = palette();
+  const pathActive = state.pathNodes.size > 0;
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   ctx.setTransform(t.k * dpr, 0, 0, t.k * dpr, t.x * dpr, t.y * dpr);
@@ -386,10 +475,14 @@ function render() {
     const len = Math.hypot(dx, dy) || 1;
     const ux = dx / len, uy = dy / len;
     const x2 = pb.x - ux * NODE_R, y2 = pb.y - uy * NODE_R;
-    const dim = matchSet && !(matchSet.has(a.id) && matchSet.has(b.id));
+    const onPath = pathActive && state.pathEdges.has(edgeKey(a.id, b.id));
+    const dim = pathActive ? !onPath : (matchSet && !(matchSet.has(a.id) && matchSet.has(b.id)));
     ctx.globalAlpha = dim ? 0.25 : 1;
-    ctx.strokeStyle = pal.edge;
-    ctx.lineWidth = 1.5 / t.k;
+    ctx.strokeStyle = onPath ? "#d97706" : pal.edge;
+    const degSum = state.opts.glow
+      ? (state.degreeOf.get(a.id) || 0) + (state.degreeOf.get(b.id) || 0)
+      : 0;
+    ctx.lineWidth = ((state.opts.glow ? 1.25 + Math.min(2.5, degSum * 0.15) : 1.5) + (onPath ? 1.5 : 0)) / t.k;
     ctx.beginPath();
     ctx.moveTo(pa.x, pa.y);
     ctx.lineTo(x2, y2);
@@ -409,8 +502,19 @@ function render() {
 
   for (const n of visibleNodes()) {
     const p = displayXY(n);
-    const dim = matchSet && !matchSet.has(n.id);
+    const dim = pathActive ? !state.pathNodes.has(n.id) : (matchSet && !matchSet.has(n.id));
     ctx.globalAlpha = dim ? 0.25 : 1;
+    if (state.opts.glow) {
+      const deg = state.degreeOf.get(n.id) || 0;
+      if (deg > 0) {
+        ctx.globalAlpha = (dim ? 0.25 : 1) * 0.16;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, NODE_R + Math.min(16, 2 + deg * 1.5), 0, Math.PI * 2);
+        ctx.fillStyle = colorFor(n.island);
+        ctx.fill();
+        ctx.globalAlpha = dim ? 0.25 : 1;
+      }
+    }
     ctx.beginPath();
     ctx.arc(p.x, p.y, NODE_R, 0, Math.PI * 2);
     ctx.fillStyle = colorFor(n.island);
@@ -433,7 +537,32 @@ function render() {
       ctx.fillText(titleOf(n), p.x, p.y + NODE_R + 4);
     }
   }
+  // live-diff effects (opt-in)
+  if (state.opts.pulse && (state.pulses.size || state.ghosts.length)) {
+    const now = performance.now();
+    for (const [id, t0] of state.pulses) {
+      const n = state.nodes.get(id);
+      if (!n) continue;
+      const age = (now - t0) / PULSE_MS;
+      const p = displayXY(n);
+      ctx.globalAlpha = Math.max(0, 1 - age) * 0.8;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, NODE_R + age * 26, 0, Math.PI * 2);
+      ctx.strokeStyle = colorFor(n.island);
+      ctx.lineWidth = 2 / t.k;
+      ctx.stroke();
+    }
+    for (const g of state.ghosts) {
+      const age = (now - g.t0) / PULSE_MS;
+      ctx.globalAlpha = Math.max(0, 1 - age) * 0.6;
+      ctx.beginPath();
+      ctx.arc(g.x, g.y, NODE_R * (1 + age), 0, Math.PI * 2);
+      ctx.fillStyle = g.color;
+      ctx.fill();
+    }
+  }
   ctx.globalAlpha = 1;
+  drawMinimap();
 }
 
 // -------------------------------------------------------------------- zoom
@@ -443,6 +572,7 @@ function bindZoom() {
     .scaleExtent([0.1, 8])
     .on("zoom", (ev) => { state.transform = ev.transform; render(); });
   d3.select(canvas).call(zoomBehavior);
+  d3.select(canvas).on("dblclick.zoom", null); // dbl-click is reserved for focus mode
 }
 
 function applyTransform(t) {
@@ -625,18 +755,177 @@ function setLayoutRunning(on) {
   document.getElementById("layout-f").textContent = on ? "⏸" : "▶";
   if (on) {
     updateSim(true);
-    startRotationLoop();
   } else {
     if (sim) sim.stop();
-    stopRotationLoop();
-    render();
   }
+  ensureAnimLoop();
+  if (!on) render();
 }
 
 function setTitles(on) {
   state.titlesOn = on;
   document.getElementById("titles").checked = on;
   render();
+}
+
+// The floating bar's option pills are a collapsible group (⋯ toggle),
+// persisted per browser. display:contents keeps the pills as direct flex
+// items of the bar while open; display:none tucks the whole group away.
+function setBarOpts(open) {
+  state.barOptsOpen = open;
+  localStorage.setItem("ltpm.viewer.baropts", open ? "1" : "0");
+  const box = document.getElementById("bar-opts");
+  if (box) box.style.display = open ? "contents" : "none";
+  const btn = document.getElementById("bar-opts-toggle");
+  if (btn) btn.classList.toggle("active", open);
+}
+
+function setOpt(name, on) {
+  state.opts[name] = on;
+  localStorage.setItem("ltpm.viewer.opt." + name, on ? "1" : "0");
+  const cb = document.getElementById("opt-" + name);
+  if (cb) cb.checked = on;
+  const pill = document.getElementById("pill-" + name);
+  if (pill) pill.classList.toggle("active", on);
+  if (name === "replay") {
+    const bar = document.getElementById("bar-replay");
+    if (bar) bar.style.display = on ? "flex" : "none";
+  }
+  if (name === "focus" && !on && typeof clearFocus === "function") clearFocus();
+  if (name === "path" && !on && typeof clearPath === "function") clearPath();
+  if (name === "pulse" && !on) { state.pulses.clear(); state.ghosts = []; }
+  if (name === "replay" && typeof (on ? startReplay : stopReplay) === "function") on ? startReplay() : stopReplay();
+  ensureAnimLoop();
+  render();
+}
+
+// ---- path finder (idea 4) ----
+function edgeKey(a, b) { return a < b ? a + "|" + b : b + "|" + a; }
+
+function bfsPath(startId, endId) {
+  const adj = new Map();
+  for (const e of visibleEdges()) {
+    if (!adj.has(e.source)) adj.set(e.source, []);
+    if (!adj.has(e.target)) adj.set(e.target, []);
+    adj.get(e.source).push(e.target);
+    adj.get(e.target).push(e.source);
+  }
+  const prev = new Map([[startId, null]]);
+  const q = [startId];
+  while (q.length) {
+    const cur = q.shift();
+    if (cur === endId) break;
+    for (const nb of adj.get(cur) || []) {
+      if (!prev.has(nb)) { prev.set(nb, cur); q.push(nb); }
+    }
+  }
+  if (!prev.has(endId)) return null;
+  const path = [];
+  let cur = endId;
+  while (cur) { path.push(cur); cur = prev.get(cur); }
+  return path.reverse();
+}
+
+function clearPath() {
+  state.pathEnds = [];
+  state.pathNodes = new Set();
+  state.pathEdges = new Set();
+}
+
+function setPathEnd(id) {
+  if (state.pathEnds.length === 0 || state.pathEnds.length === 2) {
+    state.pathEnds = [id];
+    state.pathNodes = new Set();
+    state.pathEdges = new Set();
+    setStatus("path: pick the second node");
+    return;
+  }
+  state.pathEnds = [state.pathEnds[0], id];
+  const path = bfsPath(state.pathEnds[0], state.pathEnds[1]);
+  if (path) {
+    state.pathNodes = new Set(path);
+    state.pathEdges = new Set();
+    for (let i = 0; i < path.length - 1; i++) {
+      state.pathEdges.add(edgeKey(path[i], path[i + 1]));
+    }
+    setStatus(`path: ${titleOf(state.nodes.get(state.pathEnds[0]))} \u2192 ${titleOf(state.nodes.get(state.pathEnds[1]))} \u00b7 ${path.length - 1} hop(s)`);
+  } else {
+    state.pathNodes = new Set();
+    state.pathEdges = new Set();
+    setStatus("no path between those nodes");
+  }
+}
+
+// ---- focus / ego mode (idea 5) ----
+function focusOn(id) {
+  state.focusDepth = new Map();
+  state.focusId = id;
+  state.focusDepth.set(id, 0);
+  for (const e of state.edges) {
+    if (e.source === id) state.focusDepth.set(e.target, 1);
+    if (e.target === id) state.focusDepth.set(e.source, 1);
+  }
+  setStatus(`focus: ${titleOf(state.nodes.get(id))} + ${state.focusDepth.size - 1} neighbor(s) \u2014 Esc to exit`);
+  updateSim(state.layoutRunning);
+  render();
+}
+
+function clearFocus() {
+  if (!state.focusId) return;
+  state.focusId = null;
+  state.focusDepth = new Map();
+  setStatus("updated " + new Date().toLocaleTimeString());
+  updateSim(state.layoutRunning);
+  render();
+}
+
+// ---- minimap navigation (idea 7) ----
+function centerOnWorld(wx, wy) {
+  if (!zoomBehavior) return;
+  const t = state.transform;
+  applyTransform(d3.zoomIdentity.translate(width / 2 - t.k * wx, height / 2 - t.k * wy).scale(t.k));
+}
+
+function drawMinimap() {
+  const mc = document.getElementById("minimap");
+  if (!mc) return;
+  if (!state.opts.minimap) { mc.style.display = "none"; miniView = null; return; }
+  mc.style.display = "block";
+  const mctx = mc.getContext("2d");
+  const W = mc.width, H = mc.height;
+  mctx.setTransform(1, 0, 0, 1, 0, 0);
+  mctx.clearRect(0, 0, W, H);
+  const nodes = visibleNodes();
+  if (!nodes.length) { miniView = null; return; }
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const n of nodes) {
+    const p = displayXY(n);
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.y > maxY) maxY = p.y;
+  }
+  const pad = 40;
+  const k = Math.min(W / (maxX - minX + pad * 2), H / (maxY - minY + pad * 2));
+  const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
+  miniView = { cx, cy, k };
+  const toMini = (x, y) => ({ x: W / 2 + (x - cx) * k, y: H / 2 + (y - cy) * k });
+  mctx.globalAlpha = 0.9;
+  for (const n of nodes) {
+    const p = toMini(displayXY(n).x, displayXY(n).y);
+    mctx.beginPath();
+    mctx.arc(p.x, p.y, 1.6, 0, Math.PI * 2);
+    mctx.fillStyle = colorFor(n.island);
+    mctx.fill();
+  }
+  const t = state.transform;
+  const m1 = toMini((0 - t.x) / t.k, (0 - t.y) / t.k);
+  const m2 = toMini((width - t.x) / t.k, (height - t.y) / t.k);
+  mctx.globalAlpha = 1;
+  mctx.strokeStyle = "#2f6feb";
+  mctx.lineWidth = 1;
+  mctx.strokeRect(Math.min(m1.x, m2.x), Math.min(m1.y, m2.y),
+                  Math.abs(m2.x - m1.x), Math.abs(m2.y - m1.y));
 }
 
 // Reset: snap every node back to its default deterministic position (golden
@@ -651,6 +940,7 @@ function resetLayout() {
     n.vy = 0;
   }
   rotPhase = 0;
+  orbitPhase = 0;
   tickCount = 0;
   if (state.layoutRunning && sim) sim.alpha(0.5).restart();
   render();
@@ -741,11 +1031,45 @@ function bindControls() {
   document.getElementById("reset").addEventListener("click", resetLayout);
   document.getElementById("reset-f").addEventListener("click", resetLayout);
 
+  for (const name of OPT_NAMES) {
+    const cb = document.getElementById("opt-" + name);
+    cb.checked = state.opts[name];
+    cb.addEventListener("change", () => setOpt(name, cb.checked));
+    const pill = document.getElementById("pill-" + name);
+    if (pill) {
+      pill.classList.toggle("active", state.opts[name]);
+      pill.addEventListener("click", () => setOpt(name, !state.opts[name]));
+    }
+  }
+
+  // replay controls: the sidebar and the floating bar share these handlers
+  const onScrub = (ev) => onReplayScrub(Number(ev.target.value));
+  for (const id of ["replay-slider", "bar-slider"]) {
+    document.getElementById(id).addEventListener("input", onScrub);
+  }
+  for (const id of ["replay-play", "bar-play"]) {
+    document.getElementById(id).addEventListener("click", onReplayPlayToggle);
+  }
+  for (const id of ["replay-live", "bar-live"]) {
+    document.getElementById(id).addEventListener("click", onReplayGoLive);
+  }
+
+  // edge-types popup in the floating bar
+  const typesPill = document.getElementById("pill-types");
+  const typesBox = document.getElementById("bar-types");
+  typesPill.addEventListener("click", () => {
+    const show = typesBox.style.display === "none";
+    typesBox.style.display = show ? "flex" : "none";
+    typesPill.classList.toggle("active", show);
+    if (show) renderEdgeTypeList();
+  });
+
   // Floating quick-controls (visible only while the panel is hidden)
   document.getElementById("fit-f").addEventListener("click", () => fitView());
   document.getElementById("layout-f").addEventListener("click", () => setLayoutRunning(!state.layoutRunning));
   document.getElementById("titles-f").addEventListener("click", () => setTitles(!state.titlesOn));
   document.getElementById("dark-f").addEventListener("click", () => setDark(!state.dark));
+  document.getElementById("bar-opts-toggle").addEventListener("click", () => setBarOpts(!state.barOptsOpen));
 
   const nodeList = document.getElementById("node-list");
   const nodesToggle = document.getElementById("nodes-toggle");
@@ -792,6 +1116,119 @@ function showReconnecting(show) {
   document.getElementById("reconnecting").style.display = show ? "block" : "none";
 }
 
+// ---- temporal replay (idea 2) ----
+function syncReplaySliders(value) {
+  for (const id of ["replay-slider", "bar-slider"]) {
+    const s = document.getElementById(id);
+    if (s) s.value = String(value);
+  }
+}
+
+function updateReplayLabel() {
+  const st = state.replay.states[state.replay.idx];
+  document.getElementById("replay-label").textContent =
+    state.replay.states.length
+      ? `${state.replay.idx + 1}/${state.replay.states.length} \u00b7 ${(st?.t || "").slice(11, 19)}`
+      : "no history yet";
+}
+
+function onReplayScrub(value) {
+  state.replay.idx = value;
+  state.replay.playing = false;
+  document.getElementById("replay-play").textContent = "\u25b6";
+  document.getElementById("bar-play").textContent = "\u25b6";
+  syncReplaySliders(value);
+  updateReplayLabel();
+  showReplayState(value);
+}
+
+function onReplayPlayToggle() {
+  state.replay.playing = !state.replay.playing;
+  const label = state.replay.playing ? "\u23f8" : "\u25b6";
+  document.getElementById("replay-play").textContent = label;
+  document.getElementById("bar-play").textContent = label;
+  if (state.replay.playing) playReplay();
+}
+
+function onReplayGoLive() {
+  state.replay.playing = false;
+  stopReplay();
+}
+
+async function refreshReplayMeta() {
+  const body = await api("/api/history");
+  state.replay.states = body.states;
+  const max = String(Math.max(0, body.states.length - 1));
+  for (const id of ["replay-slider", "bar-slider"]) {
+    const s = document.getElementById(id);
+    if (s) s.max = max;
+  }
+  if (state.replay.idx < 0 && body.states.length) state.replay.idx = body.states.length - 1;
+  if (state.replay.idx > Number(max)) state.replay.idx = Number(max);
+  syncReplaySliders(state.replay.idx);
+  updateReplayLabel();
+}
+
+async function showReplayState(i) {
+  if (i < 0) return;
+  if (!state.replay.cache.has(i)) {
+    const res = await fetch(`/api/history/state?i=${i}`, {
+      headers: { Authorization: `Bearer ${state.token}` },
+    });
+    if (!res.ok) return;
+    state.replay.cache.set(i, await res.json());
+  }
+  applySnapshot(state.replay.cache.get(i));
+}
+
+function startReplay() {
+  if (state.replay.on) return;
+  state.replay.on = true;
+  state.replay.idx = -1;
+  document.getElementById("replay-controls").style.display = "flex";
+  const bar = document.getElementById("bar-replay");
+  if (bar) bar.style.display = "flex";
+  const pill = document.getElementById("pill-replay");
+  if (pill) pill.classList.add("active");
+  const cb = document.getElementById("opt-replay");
+  if (cb) cb.checked = true;
+  refreshReplayMeta()
+    .then(() => showReplayState(state.replay.idx))
+    .catch(() => {});
+}
+
+function stopReplay() {
+  state.replay.on = false;
+  state.replay.playing = false;
+  for (const id of ["replay-play", "bar-play"]) {
+    const play = document.getElementById(id);
+    if (play) play.textContent = "\u25b6";
+  }
+  const box = document.getElementById("replay-controls");
+  if (box) box.style.display = "none";
+  const bar = document.getElementById("bar-replay");
+  if (bar) bar.style.display = "none";
+  const cb = document.getElementById("opt-replay");
+  if (cb) cb.checked = false;
+  const pill = document.getElementById("pill-replay");
+  if (pill) pill.classList.remove("active");
+  // resume the live view immediately
+  api("/api/graph").then(applySnapshot).catch(() => {});
+}
+
+function playReplay() {
+  if (!state.replay.playing) return;
+  const max = Number(document.getElementById("replay-slider").max);
+  if (state.replay.idx >= max) state.replay.idx = -1;
+  state.replay.idx += 1;
+  if (state.replay.idx > max) state.replay.idx = max;
+  syncReplaySliders(state.replay.idx);
+  updateReplayLabel();
+  showReplayState(state.replay.idx).then(() => {
+    if (state.replay.playing) setTimeout(playReplay, 1000);
+  });
+}
+
 // -------------------------------------------------------------------- poll
 
 async function pollOnce() {
@@ -804,6 +1241,12 @@ async function pollOnce() {
     state.lastEtag = res.etag;
     down = false;
     showReconnecting(false);
+    if (state.replay.on) {
+      // history keeps growing server-side; the view shows replayed states
+      refreshReplayMeta().catch(() => {});
+      setStatus("replaying");
+      return;
+    }
     if (res.changed) applySnapshot(await api("/api/graph"));
     setStatus("updated " + new Date().toLocaleTimeString());
   } catch (e) {
@@ -823,21 +1266,37 @@ function startPolling() {
 
 // -------------------------------------------------------------------- canvas
 
+function nodeAtPointer(ev) {
+  const rect = canvas.getBoundingClientRect();
+  const t = state.transform;
+  const wx = (ev.clientX - rect.left - t.x) / t.k;
+  const wy = (ev.clientY - rect.top - t.y) / t.k;
+  const threshold = Math.max(10 / t.k, NODE_R);
+  let best = null, bestD = Infinity;
+  for (const n of visibleNodes()) {
+    const p = displayXY(n);
+    const d = Math.hypot(p.x - wx, p.y - wy);
+    if (d <= threshold && d < bestD) { best = n; bestD = d; }
+  }
+  return best;
+}
+
 function bindCanvas() {
   canvas.addEventListener("click", (ev) => {
-    const rect = canvas.getBoundingClientRect();
-    const t = state.transform;
-    const wx = (ev.clientX - rect.left - t.x) / t.k;
-    const wy = (ev.clientY - rect.top - t.y) / t.k;
-    const threshold = Math.max(10 / t.k, NODE_R);
-    let best = null, bestD = Infinity;
-    for (const n of visibleNodes()) {
-      const p = displayXY(n);
-      const d = Math.hypot(p.x - wx, p.y - wy);
-      if (d <= threshold && d < bestD) { best = n; bestD = d; }
+    const best = nodeAtPointer(ev);
+    if (best) {
+      selectNode(best.id);
+      if (state.opts.path) setPathEnd(best.id);
+    } else {
+      deselect();
+      if (state.opts.path && state.pathEnds.length) clearPath();
     }
-    if (best) selectNode(best.id);
-    else deselect();
+  });
+  canvas.addEventListener("dblclick", (ev) => {
+    if (!state.opts.focus) return;
+    const hit = nodeAtPointer(ev);
+    if (hit) focusOn(hit.id);
+    else clearFocus();
   });
 }
 
@@ -846,6 +1305,7 @@ function bindCanvas() {
 function init() {
   document.body.classList.toggle("dark", state.dark);
   document.body.classList.toggle("sidebar-collapsed", !state.sidebarOpen);
+  setBarOpts(state.barOptsOpen);
   canvas = document.getElementById("graph");
   ctx = canvas.getContext("2d");
   bindZoom();
@@ -853,13 +1313,40 @@ function init() {
   bindControls();
   bindLogin();
   window.addEventListener("resize", resizeCanvas);
-  if (state.layoutRunning) startRotationLoop();
+  ensureAnimLoop();
   // The canvas CSS box changes whenever the detail panel opens/closes (flex
   // reflow). Without this, the backing store goes stale: the browser
   // stretches it, circle hit-tests drift, and clicks "miss" nodes (panel
   // hides instead of switching). ResizeObserver covers panel toggles and
   // window resize alike.
   new ResizeObserver(() => resizeCanvas()).observe(document.querySelector(".canvas-wrap"));
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key !== "Escape") return;
+    if (state.focusId) clearFocus();
+    else if (state.pathEnds.length) clearPath();
+  });
+  // minimap navigation (idea 7)
+  const mc = document.getElementById("minimap");
+  const miniToWorld = (ev) => {
+    if (!miniView) return null;
+    const rect = mc.getBoundingClientRect();
+    return {
+      x: (ev.clientX - rect.left - mc.width / 2) / miniView.k + miniView.cx,
+      y: (ev.clientY - rect.top - mc.height / 2) / miniView.k + miniView.cy,
+    };
+  };
+  let miniDrag = false;
+  mc.addEventListener("pointerdown", (ev) => {
+    miniDrag = true;
+    const w = miniToWorld(ev);
+    if (w) centerOnWorld(w.x, w.y);
+  });
+  mc.addEventListener("pointermove", (ev) => {
+    if (!miniDrag) return;
+    const w = miniToWorld(ev);
+    if (w) centerOnWorld(w.x, w.y);
+  });
+  window.addEventListener("pointerup", () => { miniDrag = false; });
   if (state.token) {
     api("/api/graph")
       .then(enterApp)

@@ -135,3 +135,31 @@ def test_index_html_served(api):
     assert r.status_code == 200
     assert "text/html" in r.headers["content-type"]
     assert "login" in r.text.lower()
+
+
+def test_history_requires_auth(api):
+    assert requests.get(api + "/api/history").status_code == 401
+    assert requests.get(api + "/api/history/state?i=0").status_code == 401
+
+
+def test_history_records_changes_and_serves_states(api):
+    # first poll records the initial (empty) state
+    r0 = requests.get(api + "/api/graph/changed", headers=AUTH).json()
+    assert r0["changed"] is True
+    ltm.create_node(TENANT, "Widget", {"name": "h1"})
+    r1 = requests.get(api + "/api/graph/changed", params={"etag": r0["etag"]}, headers=AUTH).json()
+    assert r1["changed"] is True
+    meta = requests.get(api + "/api/history", headers=AUTH).json()["states"]
+    assert len(meta) >= 2
+    assert meta[-1]["nodes"] == meta[-2]["nodes"] + 1
+    i = meta[-1]["i"]
+    body = requests.get(api + "/api/history/state", params={"i": i}, headers=AUTH).json()
+    assert set(body) == {"tenant", "generated_at", "nodes", "edges", "islands"}
+    assert len(body["nodes"]) == meta[-1]["nodes"]
+    # a no-change poll adds nothing
+    n_before = len(requests.get(api + "/api/history", headers=AUTH).json()["states"])
+    requests.get(api + "/api/graph/changed", params={"etag": r1["etag"]}, headers=AUTH)
+    n_after = len(requests.get(api + "/api/history", headers=AUTH).json()["states"])
+    assert n_after == n_before
+    # out-of-range index is a 404
+    assert requests.get(api + "/api/history/state", params={"i": 99999}, headers=AUTH).status_code == 404
