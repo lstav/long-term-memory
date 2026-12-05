@@ -1,0 +1,137 @@
+"""HTTP tests for the viewer service — runs a live viewer_server.py subprocess
+(uses `requests`; the venv has no httpx, so no starlette TestClient).
+
+Self-cleaning: temp token store, test tenant nodes deleted after each test.
+"""
+
+import json
+import os
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+import requests
+
+import servers.long_term_memory as ltm
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+TENANT = "test_viewer"
+TOKEN = "viewer_api_test_token"
+AUTH = {"Authorization": f"Bearer {TOKEN}"}
+
+
+def _free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+@pytest.fixture()
+def api(tmp_path):
+    store = tmp_path / "tokens.json"
+    store.write_text(json.dumps({TOKEN: TENANT}))
+    port = _free_port()
+    env = dict(os.environ)
+    env["LTPM_TOKENS_FILE"] = str(store)
+    env["HOST"] = "127.0.0.1"
+    env["PORT"] = str(port)
+    proc = subprocess.Popen(
+        [sys.executable, "viewer_server.py"],
+        cwd=REPO_ROOT,
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    base = f"http://127.0.0.1:{port}"
+    deadline = time.time() + 30
+    up = False
+    while time.time() < deadline:
+        if proc.poll() is not None:
+            raise AssertionError("viewer_server.py exited before serving")
+        try:
+            requests.get(base + "/api/graph/changed", headers=AUTH, timeout=1)
+            up = True
+            break
+        except requests.RequestException:
+            time.sleep(0.2)
+    assert up, "viewer_server.py did not come up"
+    yield base
+    proc.terminate()
+    proc.wait(timeout=10)
+
+
+@pytest.fixture(autouse=True)
+def _clean_tenant():
+    yield
+    for node in ltm.query_nodes(TENANT):
+        ltm.delete_node(TENANT, node["id"])
+
+
+def test_401_without_token(api):
+    r = requests.get(api + "/api/graph")
+    assert r.status_code == 401
+    assert r.json() == {"error": "unauthorized"}
+
+
+def test_401_bogus_token(api):
+    r = requests.get(api + "/api/graph", headers={"Authorization": "Bearer nope"})
+    assert r.status_code == 401
+    assert r.json() == {"error": "unauthorized"}
+
+
+def test_snapshot_shape_and_owner_id_stripped(api):
+    nid = ltm.create_node(TENANT, "Widget", {"name": "gadget", "secret": 1})
+    body = requests.get(api + "/api/graph", headers=AUTH).json()
+    assert set(body) == {"tenant", "generated_at", "nodes", "edges", "islands"}
+    assert body["tenant"] == TENANT
+    node = next(n for n in body["nodes"] if n["id"] == nid)
+    assert node["label"] == "Widget"
+    assert node["name"] == "gadget"
+    assert node["properties"]["secret"] == 1
+    assert "owner_id" not in node["properties"]
+    assert node["island"] in {i["id"] for i in body["islands"]}
+
+
+def test_etag_stable_then_changes_on_write(api):
+    r1 = requests.get(api + "/api/graph/changed", headers=AUTH).json()
+    assert set(r1) == {"changed", "etag"}
+    assert r1["changed"] is True  # first poll: no prior etag
+
+    r2 = requests.get(api + "/api/graph/changed", params={"etag": r1["etag"]}, headers=AUTH).json()
+    assert r2["changed"] is False
+
+    ltm.create_node(TENANT, "Widget", {"name": "trigger"})
+    r3 = requests.get(api + "/api/graph/changed", params={"etag": r1["etag"]}, headers=AUTH).json()
+    assert r3["changed"] is True
+
+
+def test_property_only_edit_flips_etag(api):
+    nid = ltm.create_node(TENANT, "Widget", {"name": "prop-edit", "v": 1})
+    base_etag = requests.get(api + "/api/graph/changed", headers=AUTH).json()["etag"]
+    same = requests.get(api + "/api/graph/changed", params={"etag": base_etag}, headers=AUTH).json()
+    assert same["changed"] is False
+    ltm.update_node(TENANT, nid, {"v": 2})
+    flipped = requests.get(api + "/api/graph/changed", params={"etag": base_etag}, headers=AUTH).json()
+    assert flipped["changed"] is True
+
+
+def test_edge_and_island_naming(api):
+    a = ltm.create_node(TENANT, "Widget", {"name": "a"})
+    b = ltm.create_node(TENANT, "Gadget", {"name": "b"})
+    ltm.create_edge(TENANT, a, b, "USES")
+    body = requests.get(api + "/api/graph", headers=AUTH).json()
+    edge = next(e for e in body["edges"] if e["source"] == a and e["target"] == b)
+    assert edge["type"] == "USES"
+    assert "owner_id" not in edge["properties"]
+    isl2 = next(i for i in body["islands"] if i["size"] == 2)
+    assert isl2["name"] == "Gadget"  # label tie -> alphabetical
+
+
+def test_index_html_served(api):
+    r = requests.get(api + "/")
+    assert r.status_code == 200
+    assert "text/html" in r.headers["content-type"]
+    assert "login" in r.text.lower()

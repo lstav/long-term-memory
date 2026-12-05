@@ -1,6 +1,9 @@
 fastmcp>=4.0.8
 neo4j>=6.4.1
 python-dotenv>=1.2.3
+fastapi>=0.115.0
+uvicorn>=0.30.0
 
 # testing
 pytest>=9.0.0
+requests>=2.31.0
