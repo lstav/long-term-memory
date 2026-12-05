@@ -140,14 +140,17 @@ using tokens for the same user see one shared graph.
 ## Graph viewer (browser UI)
 
 A read-only, real-time visualization of your memory graph in the browser —
-islands (connected components) with show/hide toggles, text search,
-pan/zoom, node detail, and titles toggle. Same token store as the MCP:
+islands (connected components) you can show/hide or **collapse to a single
+node**, text search, pan/zoom, node detail, and titles toggle. Optional
+visualizations, all toggleable: **hub glow, live-diff pulse, island orbit
+(with orbit lines), path finder, focus/ego mode, minimap, temporal
+replay**, and per-edge-type filters. Same token store as the MCP:
 
     python viewer_server.py        # http://0.0.0.0:9294
 
 Sign in with any valid LTPM token; it stays in the browser (localStorage),
-never in URLs. See [docs/VIEWER.md](docs/VIEWER.md) for endpoints, scale
-notes, and troubleshooting.
+never in URLs. See [docs/VIEWER.md](docs/VIEWER.md) for the full option
+list, endpoints, scale notes, and troubleshooting.
 
 ## Tools
 
