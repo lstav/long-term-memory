@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LTPM Memory Graph</title>
+  <link rel="stylesheet" href="style.css?v=4">
+</head>
+<body>
+  <!-- Login card -->
+  <div id="login" class="login-card" style="display:none">
+    <div class="login-box">
+      <h1>LTPM Memory Graph</h1>
+      <p class="muted">Sign in with your LTPM token.</p>
+      <form id="login-form">
+        <input id="login-token" type="password" placeholder="token" autocomplete="off" required>
+        <button type="submit">Sign in</button>
+      </form>
+      <p id="login-error" class="error" role="alert"></p>
+    </div>
+  </div>
+
+  <!-- App shell -->
+  <div id="app" class="app" style="display:none">
+    <!-- Quick controls: visible only while the options panel is hidden -->
+    <div id="float-bar" class="float-bar">
+      <button id="sidebar-show" class="float-btn" title="open options panel">☰</button>
+      <button id="fit-f" class="float-btn" title="fit all islands to view">Fit</button>
+      <button id="layout-f" class="float-btn" title="pause / resume layout animation">⏸</button>
+      <button id="titles-f" class="float-btn" title="show / hide node titles">Aa</button>
+      <button id="dark-f" class="float-btn" title="toggle dark mode">◐</button>
+    </div>
+    <aside class="sidebar">
+      <div class="sidebar-header">
+        <h2>Memory graph</h2>
+        <span id="tenant-name" class="muted"></span>
+        <button id="sidebar-hide" class="linklike" title="hide panel">◀</button>
+      </div>
+
+      <section class="control">
+        <div class="control-head">
+          <h3>Islands</h3>
+          <div>
+            <button id="isl-all" class="linklike">All</button>
+            <button id="isl-none" class="linklike">None</button>
+            <button id="fit" class="linklike">Fit</button>
+          </div>
+        </div>
+        <div id="island-list" class="island-list"></div>
+      </section>
+
+      <section class="control">
+        <div class="control-head">
+          <h3>Nodes</h3>
+          <button id="nodes-toggle" class="linklike">Hide</button>
+        </div>
+        <div id="node-list" class="node-list"></div>
+      </section>
+
+      <section class="control">
+        <h3>Search</h3>
+        <input id="search" type="search" placeholder="name, label, property…" autocomplete="off">
+        <div id="search-results" class="search-results"></div>
+      </section>
+
+      <section class="control">
+        <label class="checkrow">
+          <input id="titles" type="checkbox" checked> Show titles
+        </label>
+      </section>
+
+      <section class="control">
+        <div class="control-head">
+          <h3>Layout</h3>
+          <button id="layout-toggle" class="linklike">⏸ Pause</button>
+        </div>
+      </section>
+
+      <section class="control">
+        <label class="checkrow">
+          <input id="dark" type="checkbox"> Dark mode
+        </label>
+      </section>
+
+      <div class="sidebar-footer">
+        <span id="status" class="muted">connecting…</span>
+        <div class="authrow">
+          <span id="auth-tenant" class="muted"></span>
+          <button id="signout" class="linklike">Sign out</button>
+        </div>
+      </div>
+    </aside>
+
+    <main class="canvas-wrap">
+      <canvas id="graph"></canvas>
+      <div id="reconnecting" class="banner" style="display:none">reconnecting…</div>
+      <div id="empty" class="empty" style="display:none"></div>
+    </main>
+
+    <aside id="detail" class="detail" style="display:none"></aside>
+  </div>
+
+  <script src="vendor/d3.min.js"></script>
+  <script src="app.js?v=6"></script>
+</body>
+</html>
