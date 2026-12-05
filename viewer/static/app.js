@@ -16,7 +16,7 @@ const RING_GAP = 60;          // px between BFS-depth rings inside an island
 const RING_STRENGTH = 0.3;    // pull toward the ring radius (tuning knob)
 const ORBIT_SPEED = 0.06;     // rad/s — island orbit mode (slower than spin)
 const PULSE_MS = 1200;        // live-diff pulse/ghost lifetime
-const OPT_NAMES = ["glow", "pulse", "orbit", "path", "focus", "minimap", "replay"];
+const OPT_NAMES = ["glow", "pulse", "orbit", "lines", "path", "focus", "minimap", "replay"];
 
 // Canvas colors per theme (CSS vars can't be read from canvas, so they live
 // here; the DOM uses the matching CSS variables in style.css).
@@ -51,6 +51,9 @@ const state = {
   barOptsOpen: localStorage.getItem("ltpm.viewer.baropts") !== "0",
   depthOf: new Map(),   // node id -> BFS depth from its island's hub
   anchors: new Map(),   // island id -> {x, y}
+  collapsedIslands: new Set(JSON.parse(localStorage.getItem("ltpm.viewer.collapsed") || "[]")),
+  supernodes: new Map(),        // island id -> synthetic cluster node
+  orbitCenter: { x: 0, y: 0 }, // static orbit point: mean of the anchors
   opts: Object.fromEntries(OPT_NAMES.map((n) => [n, localStorage.getItem("ltpm.viewer.opt." + n) === "1"])),
   hiddenEdgeTypes: new Set(JSON.parse(localStorage.getItem("ltpm.viewer.hidedgetypes") || "[]")),
   degreeOf: new Map(),        // node id -> incident edge count
@@ -90,11 +93,16 @@ function displayXY(n) {
     x = rx; y = ry;
   }
   if (state.opts.orbit) {
-    // orbit mode: the island's whole position revolves around the global center
+    // orbit mode: the island's whole position revolves around the static
+    // orbit center (mean of the island anchors — fixed per snapshot)
     const ph = orbitPhase * islandDir(n.island);
     const c = Math.cos(ph), s = Math.sin(ph);
-    const ax = n.anchorX + x, ay = n.anchorY + y;
-    return { x: ax * c - ay * s, y: ax * s + ay * c };
+    const ax = n.anchorX + x - state.orbitCenter.x;
+    const ay = n.anchorY + y - state.orbitCenter.y;
+    return {
+      x: state.orbitCenter.x + ax * c - ay * s,
+      y: state.orbitCenter.y + ax * s + ay * c,
+    };
   }
   return { x: n.anchorX + x, y: n.anchorY + y };
 }
@@ -149,14 +157,22 @@ function colorFor(islandId) {
 function titleOf(n) { return n.name || n.label || n.id; }
 
 function nodeShown(n) {
-  return !state.hiddenIslands.has(n.island) && !state.hiddenNodes.has(n.id);
+  return !state.hiddenIslands.has(n.island) && !state.hiddenNodes.has(n.id) &&
+    !state.collapsedIslands.has(n.island);
+}
+
+function nodeRadius(n) {
+  return n.supernode ? NODE_R + Math.min(14, 2 + Math.sqrt(n.supSize || 1) * 3) : NODE_R;
 }
 
 function visibleNodes() {
   if (state.focusId) {
+    // focus mode drills into the real graph — collapse doesn't apply
     return [...state.nodes.values()].filter((n) => state.focusDepth.has(n.id));
   }
-  return [...state.nodes.values()].filter(nodeShown);
+  const real = [...state.nodes.values()].filter(nodeShown);
+  const sup = [...state.supernodes.values()].filter((s) => !state.hiddenIslands.has(s.island));
+  return real.concat(sup);
 }
 
 function visibleEdges() {
@@ -164,7 +180,9 @@ function visibleEdges() {
     if (state.hiddenEdgeTypes.has(e.type)) return false;
     if (state.focusId) return state.focusDepth.has(e.source) && state.focusDepth.has(e.target);
     const s = state.nodes.get(e.source), t = state.nodes.get(e.target);
-    return s && t && nodeShown(s) && nodeShown(t);
+    if (!s || !t) return false;
+    if (state.collapsedIslands.has(s.island)) return false; // collapsed = one node, internal edges hidden
+    return nodeShown(s) && nodeShown(t);
   });
 }
 
@@ -381,6 +399,13 @@ function applySnapshot(snap) {
   state.islands = new Map(snap.islands.map((i) => [i.id, i]));
   state.islandOrder = snap.islands.map((i) => i.id);
   state.islandIdx = new Map(state.islandOrder.map((id, i) => [id, i]));
+  // static orbit center: mean of the island anchors (stable per snapshot)
+  let ox = 0, oy = 0;
+  for (const a of anchors.values()) { ox += a.x; oy += a.y; }
+  state.orbitCenter = anchors.size
+    ? { x: ox / anchors.size, y: oy / anchors.size }
+    : { x: 0, y: 0 };
+  syncSupernodes();
   if (state.selectedId && !state.nodes.has(state.selectedId)) {
     state.selectedId = null;
     hideDetail();
@@ -467,6 +492,29 @@ function render() {
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   ctx.setTransform(t.k * dpr, 0, 0, t.k * dpr, t.x * dpr, t.y * dpr);
 
+  // orbit paths: one circle per island around the static orbit center
+  // (the "Orbit lines" option shows them independently of orbit mode),
+  // plus a small dot marking the center itself
+  if (state.opts.lines || state.opts.orbit) {
+    const C = state.orbitCenter;
+    if (state.opts.lines) {
+      ctx.lineWidth = 1 / t.k;
+      for (const [islId, a] of state.anchors) {
+        ctx.globalAlpha = 0.2;
+        ctx.strokeStyle = colorFor(islId);
+        ctx.beginPath();
+        ctx.arc(C.x, C.y, Math.hypot(a.x - C.x, a.y - C.y), 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    }
+    ctx.globalAlpha = 0.55;
+    ctx.fillStyle = pal.title;
+    ctx.beginPath();
+    ctx.arc(C.x, C.y, 2.5 / t.k, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+  }
+
   for (const e of visibleEdges()) {
     const a = state.nodes.get(e.source), b = state.nodes.get(e.target);
     if (!a || !b) continue;
@@ -515,8 +563,9 @@ function render() {
         ctx.globalAlpha = dim ? 0.25 : 1;
       }
     }
+    const radius = nodeRadius(n);
     ctx.beginPath();
-    ctx.arc(p.x, p.y, NODE_R, 0, Math.PI * 2);
+    ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
     ctx.fillStyle = colorFor(n.island);
     ctx.fill();
     ctx.lineWidth = 1.5 / t.k;
@@ -524,7 +573,7 @@ function render() {
     ctx.stroke();
     if (n.id === state.selectedId) {
       ctx.beginPath();
-      ctx.arc(p.x, p.y, NODE_R + 4, 0, Math.PI * 2);
+      ctx.arc(p.x, p.y, radius + 4, 0, Math.PI * 2);
       ctx.lineWidth = 2 / t.k;
       ctx.strokeStyle = pal.selection;
       ctx.stroke();
@@ -534,7 +583,7 @@ function render() {
       ctx.textAlign = "center";
       ctx.textBaseline = "top";
       ctx.fillStyle = pal.title;
-      ctx.fillText(titleOf(n), p.x, p.y + NODE_R + 4);
+      ctx.fillText(titleOf(n), p.x, p.y + radius + 4);
     }
   }
   // live-diff effects (opt-in)
@@ -715,6 +764,72 @@ function islandDisplayName(isl) {
   return isl.name;
 }
 
+// Collapsed islands are represented by one synthetic node each. Keeps
+// state.supernodes in sync with state.collapsedIslands — called from both
+// applySnapshot and the collapse toggles (a toggle must create the
+// supernode immediately, not wait for the next graph change).
+function syncSupernodes() {
+  for (const supId of [...state.supernodes.keys()]) {
+    if (!state.islands.has(supId) || !state.collapsedIslands.has(supId)) {
+      state.supernodes.delete(supId);
+    }
+  }
+  for (const [islId, isl] of state.islands) {
+    if (!state.collapsedIslands.has(islId)) continue;
+    const a = state.anchors.get(islId) || { x: 0, y: 0 };
+    let sup = state.supernodes.get(islId);
+    if (!sup) {
+      sup = {
+        id: "collapsed:" + islId, island: islId, label: null, name: "",
+        properties: {}, supernode: true, supSize: 0,
+        anchorX: a.x, anchorY: a.y, x: a.x, y: a.y, vx: 0, vy: 0,
+      };
+      state.supernodes.set(islId, sup);
+    }
+    sup.name = `${isl.name} (${isl.size})`;
+    sup.supSize = isl.size;
+    sup.properties = { nodes: isl.size, collapsed: true };
+    sup.anchorX = a.x;
+    sup.anchorY = a.y;
+  }
+}
+
+function persistCollapsed() {
+  localStorage.setItem("ltpm.viewer.collapsed", JSON.stringify([...state.collapsedIslands]));
+}
+
+// A selected node from a now-collapsed island is no longer visible
+function deselectIfCollapsed() {
+  const sel = state.selectedId ? state.nodes.get(state.selectedId) : null;
+  if (sel && state.collapsedIslands.has(sel.island)) {
+    state.selectedId = null;
+    hideDetail();
+  }
+}
+
+function toggleCollapsed(islId) {
+  if (state.collapsedIslands.has(islId)) state.collapsedIslands.delete(islId);
+  else state.collapsedIslands.add(islId);
+  persistCollapsed();
+  syncSupernodes();
+  deselectIfCollapsed();
+  renderIslandList();
+  updateSim(state.layoutRunning);
+  render();
+}
+
+function collapseAll() {
+  const all = state.islandOrder.length > 0 &&
+    state.islandOrder.every((id) => state.collapsedIslands.has(id));
+  state.collapsedIslands = all ? new Set() : new Set(state.islandOrder);
+  persistCollapsed();
+  syncSupernodes();
+  deselectIfCollapsed();
+  renderIslandList();
+  updateSim(state.layoutRunning);
+  render();
+}
+
 function renderIslandList() {
   const list = document.getElementById("island-list");
   list.innerHTML = "";
@@ -737,8 +852,26 @@ function renderIslandList() {
     row.append(el("span", { class: "chip", style: `background:${colorFor(id)}` }));
     row.append(el("span", { class: "island-name" }, name));
     row.append(el("span", { class: "island-size" }, String(isl.size)));
+    const colBtn = el("button", {
+      class: "linklike collapse-btn",
+      title: state.collapsedIslands.has(id) ? "expand island" : "collapse island to one node",
+    }, state.collapsedIslands.has(id) ? "+" : "\u2212");
+    colBtn.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      toggleCollapsed(id);
+    });
+    row.append(colBtn);
     list.append(row);
   });
+  const collapsePill = document.getElementById("pill-collapse");
+  if (collapsePill) {
+    const all = state.islandOrder.length > 0 &&
+      state.islandOrder.every((id) => state.collapsedIslands.has(id));
+    collapsePill.classList.toggle("active", all);
+    collapsePill.textContent = all ? "Expand" : "Collapse";
+    collapsePill.title = all ? "expand all islands" : "collapse all islands to one node each";
+  }
 }
 
 function setDark(on) {
@@ -1070,6 +1203,7 @@ function bindControls() {
   document.getElementById("titles-f").addEventListener("click", () => setTitles(!state.titlesOn));
   document.getElementById("dark-f").addEventListener("click", () => setDark(!state.dark));
   document.getElementById("bar-opts-toggle").addEventListener("click", () => setBarOpts(!state.barOptsOpen));
+  document.getElementById("pill-collapse").addEventListener("click", collapseAll);
 
   const nodeList = document.getElementById("node-list");
   const nodesToggle = document.getElementById("nodes-toggle");
@@ -1271,10 +1405,10 @@ function nodeAtPointer(ev) {
   const t = state.transform;
   const wx = (ev.clientX - rect.left - t.x) / t.k;
   const wy = (ev.clientY - rect.top - t.y) / t.k;
-  const threshold = Math.max(10 / t.k, NODE_R);
   let best = null, bestD = Infinity;
   for (const n of visibleNodes()) {
     const p = displayXY(n);
+    const threshold = Math.max(10 / t.k, nodeRadius(n));
     const d = Math.hypot(p.x - wx, p.y - wy);
     if (d <= threshold && d < bestD) { best = n; bestD = d; }
   }

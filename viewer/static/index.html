@@ -36,11 +36,13 @@
       <button id="pill-glow" class="pill" title="hub glow">Glow</button>
       <button id="pill-pulse" class="pill" title="live pulse">Pulse</button>
       <button id="pill-orbit" class="pill" title="island orbit">Orbit</button>
+      <button id="pill-lines" class="pill" title="show / hide orbit lines">Lines</button>
       <button id="pill-path" class="pill" title="path finder">Path</button>
       <button id="pill-focus" class="pill" title="focus mode">Focus</button>
       <button id="pill-minimap" class="pill" title="minimap">Map</button>
       <button id="pill-replay" class="pill" title="temporal replay">Replay</button>
       <button id="pill-types" class="pill" title="edge type filters">Types</button>
+      <button id="pill-collapse" class="pill" title="collapse all islands to one node each">Collapse</button>
       <span id="bar-replay" style="display:none">
         <input id="bar-slider" type="range" min="0" max="0" value="0">
         <button id="bar-play" class="float-btn" title="play / pause replay">▶</button>
@@ -99,6 +101,7 @@
         <label class="checkrow"><input id="opt-glow" type="checkbox"> Hub glow</label>
         <label class="checkrow"><input id="opt-pulse" type="checkbox"> Live pulse</label>
         <label class="checkrow"><input id="opt-orbit" type="checkbox"> Island orbit</label>
+        <label class="checkrow"><input id="opt-lines" type="checkbox"> Orbit lines</label>
         <label class="checkrow"><input id="opt-path" type="checkbox"> Path finder</label>
         <label class="checkrow"><input id="opt-focus" type="checkbox"> Focus mode <span class="muted">(dbl-click a node)</span></label>
         <label class="checkrow"><input id="opt-minimap" type="checkbox"> Minimap</label>
@@ -145,6 +148,6 @@
   </div>
 
   <script src="vendor/d3.min.js"></script>
-  <script src="app.js?v=11"></script>
+  <script src="app.js?v=13"></script>
 </body>
 </html>

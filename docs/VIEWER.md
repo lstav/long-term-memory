@@ -58,12 +58,18 @@ each one persists per browser and defaults to **off** (plain behavior):
 |---|---|
 | **Hub glow** | nodes glow/scale with their degree; edge thickness scales with endpoint degree — hubs light up instantly |
 | **Live pulse** | new nodes pulse with an expanding ring, deleted nodes flash a fading ghost — you see memory changes as they happen (works even while the layout is paused) |
-| **Island orbit** | whole islands revolve around the global center (adjacent islands counter-rotate); Pause freezes it, Reset zeroes it |
+| **Island orbit** | whole islands revolve around a static center (adjacent islands counter-rotate); Pause freezes it, Reset zeroes it |
+| **Orbit lines** | draws each island's orbit path (circle around the static center) independently of orbit mode |
 | **Path finder** | click node A, then node B → the shortest path is highlighted (orange), everything else dims; click empty space or Esc to clear |
 | **Focus mode** | double-click a node → the view collapses to its ego network (node centered, neighbors in ring 1); Esc / dbl-click background exits. (Double-click zoom is disabled in focus mode.) |
 | **Minimap** | corner overview with all visible nodes + the current viewport rectangle; click/drag it to pan the main view |
 | **Temporal replay** | slider + play button to scrub through recorded graph states (see below) |
 | **Edge types** | collapsible list of edge types present in the graph with counts; uncheck to hide a type's edges everywhere (persists) |
+
+Islands can also be **collapsed to a single node** with the −/+ button on
+each island row (the floating bar gets a **Collapse** pill that collapses /
+expands all islands); collapsed state persists per browser and the supernode
+shows the island's name + node count in its detail panel.
 
 ### Temporal replay semantics
 
