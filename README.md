@@ -137,6 +137,18 @@ Every request without a valid `Authorization: Bearer <token>` gets an HTTP
 stdio mode), so a client can never act as someone else — and all clients
 using tokens for the same user see one shared graph.
 
+## Graph viewer (browser UI)
+
+A read-only, real-time visualization of your memory graph in the browser —
+islands (connected components) with show/hide toggles, text search,
+pan/zoom, node detail, and titles toggle. Same token store as the MCP:
+
+    python viewer_server.py        # http://0.0.0.0:9294
+
+Sign in with any valid LTPM token; it stays in the browser (localStorage),
+never in URLs. See [docs/VIEWER.md](docs/VIEWER.md) for endpoints, scale
+notes, and troubleshooting.
+
 ## Tools
 
 | Tool             | What it does                                                        |
@@ -183,6 +195,11 @@ The suite:
 - `test_bootstrap.py` — process bootstrap from client-supplied credentials
 - `test_http_tenant.py` — remote-mode bearer auth: 401 gate, header parsing,
   per-request tenant resolution, fail-closed paths (no Memgraph needed)
+- `test_viewer_islands.py` — island (connected-component) computation, pure
+- `test_viewer_snapshot.py` — snapshot shape, etag semantics (incl. property
+  edits), owner_id stripping
+- `test_viewer_api.py` — viewer HTTP API against a live server subprocess:
+  401 gate, snapshot/etag contract, static index
 
 > **Note:** `LTPM_TOKENS_FILE` is set to a temp path inside tests, so your
 > real token store in `~/.config/ltpm/` is never touched by the test suite.
@@ -195,9 +212,12 @@ The suite:
 │   │                         #   stdio + HTTP per-request tenant modes)
 │   └── ltpm_admin.py         # token issue / revoke / list
 ├── http_server.py            # optional standalone HTTP host (remote mode)
+├── viewer_server.py          # optional viewer host (graph UI on :9294)
+├── viewer/                   # graph viewer service (API + static SPA)
 ├── scripts/smoke_memory.sh   # live smoke: 401 gate + round trip (self-cleans)
 ├── docs/REMOTE-MEMORY.md     # remote mode: mounting, client configs, ops
-├── tests/                    # pytest suite (integration, isolation, auth, HTTP)
+├── docs/VIEWER.md            # viewer: endpoints, auth, scale notes
+├── tests/                    # pytest suite (integration, isolation, auth, HTTP, viewer)
 ├── docker-compose.yml        # Memgraph (named volume, optional host port)
 └── .env.example              # configuration template
 ```
