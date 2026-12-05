@@ -12,6 +12,8 @@ const ARROW_MIN_ZOOM = 0.6;
 const REHEAT_TICK_CAP = 300;   // scale knob: cap reheat on big graphs
 const BIG_GRAPH = 2000;       // ...when visible node count exceeds this
 const ROTATION_SPEED = 0.12;  // rad/s — slow per-island spin (own axis)
+const RING_GAP = 60;          // px between BFS-depth rings inside an island
+const RING_STRENGTH = 0.3;    // pull toward the ring radius (tuning knob)
 
 // Canvas colors per theme (CSS vars can't be read from canvas, so they live
 // here; the DOM uses the matching CSS variables in style.css).
@@ -43,6 +45,8 @@ const state = {
   lastEtag: null,
   hiddenNodes: new Set(),
   sidebarOpen: localStorage.getItem("ltpm.viewer.sidebar") === "1",
+  depthOf: new Map(),   // node id -> BFS depth from its island's hub
+  anchors: new Map(),   // island id -> {x, y}
 };
 
 let matchSet = null;     // Set of matching node ids; null = no active search
@@ -188,23 +192,118 @@ function anchorsFor(islandIds) {
   return out;
 }
 
+// --- island ring structure -------------------------------------------------
+// Each island is structured in concentric rings by BFS depth from its hub
+// (the highest-degree node): hub at the island anchor, direct neighbors on
+// ring 1, and so on. Hub-and-spoke islands then get clean radial edges
+// instead of nodes sitting on each other's connections. d3.forceRadial's
+// center is a constant per instance (verified against the vendored bundle),
+// so per-island centers need this small custom force instead.
+
+// node id -> BFS depth from its island's hub (hub = max degree, ties -> id)
+function islandStructure(nodes, edges) {
+  const adj = new Map();
+  const byIsland = new Map();
+  for (const n of nodes) {
+    adj.set(n.id, new Set());
+    if (!byIsland.has(n.island)) byIsland.set(n.island, []);
+    byIsland.get(n.island).push(n);
+  }
+  for (const e of edges) {
+    const s = adj.get(e.source), t = adj.get(e.target);
+    if (s && t && e.source !== e.target) { s.add(e.target); t.add(e.source); }
+  }
+  const depth = new Map();
+  for (const members of byIsland.values()) {
+    let hub = members[0];
+    for (const n of members) {
+      if (adj.get(n.id).size > adj.get(hub.id).size ||
+          (adj.get(n.id).size === adj.get(hub.id).size && String(n.id) < String(hub.id))) {
+        hub = n;
+      }
+    }
+    depth.set(hub.id, 0);
+    const queue = [hub.id];
+    while (queue.length) {
+      const cur = queue.shift();
+      for (const nb of adj.get(cur)) {
+        if (!depth.has(nb)) { depth.set(nb, depth.get(cur) + 1); queue.push(nb); }
+      }
+    }
+  }
+  return depth;
+}
+
+// Deterministic default placement: every island's nodes evenly spaced on
+// rings of radius depth*RING_GAP around the island anchor (order: by id,
+// stable across reloads). Used for initial placement AND Reset.
+function ringPositions() {
+  const rings = new Map(); // "island|depth" -> [node]
+  for (const n of state.nodes.values()) {
+    const d = state.depthOf.get(n.id) ?? 0;
+    const key = n.island + "|" + d;
+    if (!rings.has(key)) rings.set(key, []);
+    rings.get(key).push(n);
+  }
+  const out = new Map();
+  for (const members of rings.values()) {
+    members.sort((a, b) => String(a.id).localeCompare(String(b.id)));
+    members.forEach((n, j) => {
+      const d = state.depthOf.get(n.id) ?? 0;
+      const R = d * RING_GAP;
+      const angle = members.length > 1 ? (2 * Math.PI * j) / members.length : 0;
+      const a = state.anchors.get(n.island) || { x: 0, y: 0 };
+      out.set(n.id, { x: a.x + R * Math.cos(angle), y: a.y + R * Math.sin(angle) });
+    });
+  }
+  return out;
+}
+
+// Custom force: pulls each node toward its target ring radius (BFS depth *
+// RING_GAP) around ITS island's anchor. Same math as d3.forceRadial but
+// with per-node centers.
+function forceRings() {
+  let nodes = [];
+  function force(alpha) {
+    for (let i = 0; i < nodes.length; ++i) {
+      const n = nodes[i];
+      const target = (state.depthOf.get(n.id) ?? 0) * RING_GAP;
+      const a = state.anchors.get(n.island) || { x: 0, y: 0 };
+      const dx = n.x - a.x, dy = n.y - a.y;
+      const r = Math.sqrt(dx * dx + dy * dy) || 1e-6;
+      const k = ((target - r) * RING_STRENGTH * alpha) / r;
+      n.vx += dx * k;
+      n.vy += dy * k;
+    }
+  }
+  force.initialize = function (_) { nodes = _; };
+  return force;
+}
+
 function applySnapshot(snap) {
   state.tenant = snap.tenant;
   const anchors = anchorsFor(snap.islands.map((i) => i.id));
   const prev = state.nodes;
   const nodes = snap.nodes.map((n) => {
-    const p = prev.get(n.id);
     const a = anchors.get(n.island) || { x: 0, y: 0 };
     return {
       id: n.id, label: n.label, name: n.name, properties: n.properties, island: n.island,
       anchorX: a.x, anchorY: a.y,
-      x: p ? p.x : a.x + Math.random() * 20 - 10,
-      y: p ? p.y : a.y + Math.random() * 20 - 10,
-      vx: p ? p.vx : 0, vy: p ? p.vy : 0,
+      x: NaN, y: NaN,
+      vx: 0, vy: 0,
     };
   });
   state.nodes = new Map(nodes.map((n) => [n.id, n]));
   state.edges = snap.edges.filter((e) => state.nodes.has(e.source) && state.nodes.has(e.target));
+  state.anchors = anchors;
+  state.depthOf = islandStructure(nodes, state.edges);
+  // existing nodes keep their positions; new nodes get the ring default
+  const spots = ringPositions();
+  for (const n of state.nodes.values()) {
+    const p = prev.get(n.id);
+    if (p) { n.x = p.x; n.y = p.y; n.vx = p.vx; n.vy = p.vy; }
+    else { const s = spots.get(n.id); n.x = s.x; n.y = s.y; }
+  }
   state.islands = new Map(snap.islands.map((i) => [i.id, i]));
   state.islandOrder = snap.islands.map((i) => i.id);
   state.islandIdx = new Map(state.islandOrder.map((id, i) => [id, i]));
@@ -240,6 +339,7 @@ function updateSim(reheat) {
     sim = d3.forceSimulation()
       .force("charge", d3.forceManyBody().strength(-180))
       .force("collide", d3.forceCollide(14))
+      .force("rings", forceRings())
       .on("tick", () => {
         render();
         if (tickCap > 0 && ++tickCount >= tickCap) sim.stop();
@@ -539,6 +639,23 @@ function setTitles(on) {
   render();
 }
 
+// Reset: snap every node back to its default deterministic position (golden
+// spiral around its island anchor), zero the rotation phase, and re-settle —
+// whether the animation is paused or running.
+function resetLayout() {
+  const spots = ringPositions();
+  for (const n of state.nodes.values()) {
+    const s = spots.get(n.id);
+    if (s) { n.x = s.x; n.y = s.y; }
+    n.vx = 0;
+    n.vy = 0;
+  }
+  rotPhase = 0;
+  tickCount = 0;
+  if (state.layoutRunning && sim) sim.alpha(0.5).restart();
+  render();
+}
+
 function renderNodeList() {
   const list = document.getElementById("node-list");
   list.innerHTML = "";
@@ -620,6 +737,9 @@ function bindControls() {
 
   document.getElementById("sidebar-hide").addEventListener("click", () => setSidebar(false));
   document.getElementById("sidebar-show").addEventListener("click", () => setSidebar(true));
+
+  document.getElementById("reset").addEventListener("click", resetLayout);
+  document.getElementById("reset-f").addEventListener("click", resetLayout);
 
   // Floating quick-controls (visible only while the panel is hidden)
   document.getElementById("fit-f").addEventListener("click", () => fitView());

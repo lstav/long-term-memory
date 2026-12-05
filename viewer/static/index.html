@@ -27,6 +27,7 @@
       <button id="sidebar-show" class="float-btn" title="open options panel">☰</button>
       <button id="fit-f" class="float-btn" title="fit all islands to view">Fit</button>
       <button id="layout-f" class="float-btn" title="pause / resume layout animation">⏸</button>
+      <button id="reset-f" class="float-btn" title="reset nodes to default layout">↺</button>
       <button id="titles-f" class="float-btn" title="show / hide node titles">Aa</button>
       <button id="dark-f" class="float-btn" title="toggle dark mode">◐</button>
     </div>
@@ -72,7 +73,10 @@
       <section class="control">
         <div class="control-head">
           <h3>Layout</h3>
-          <button id="layout-toggle" class="linklike">⏸ Pause</button>
+          <div>
+            <button id="layout-toggle" class="linklike">⏸ Pause</button>
+            <button id="reset" class="linklike" title="reset nodes to their default layout">↺ Reset</button>
+          </div>
         </div>
       </section>
 
@@ -101,6 +105,6 @@
   </div>
 
   <script src="vendor/d3.min.js"></script>
-  <script src="app.js?v=6"></script>
+  <script src="app.js?v=8"></script>
 </body>
 </html>

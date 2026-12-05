@@ -31,6 +31,9 @@ the next poll.
 - **Pan/zoom** — drag to pan, wheel to zoom (canvas renderer, not DOM).
 - **Layout control** — `Pause`/`Resume` button freezes or re-runs the force
   layout (your choice is remembered per browser).
+- **Reset** — `↺ Reset` snaps every node back to its default deterministic
+  layout (golden-spiral placement around each island anchor) and zeroes the
+  island rotation; works whether the animation is paused or running.
 - **Fit** — button zooms out to fit all visible islands (also applied after
   the `All` toggle).
 - **Dark mode** — theme toggle; defaults to your system preference, choice
@@ -56,8 +59,11 @@ the next poll.
 | Search | client-side over in-memory snapshot | 10k+ |
 
 Knobs (in `viewer/static/app.js`, top constants): `BIG_GRAPH` /
-`REHEAT_TICK_CAP` (layout reheat on big graphs) and the `0.14` island
-gravity strength in `updateSim()` (island tightness).
+`REHEAT_TICK_CAP` (layout reheat on big graphs), the `0.14` island gravity
+strength in `updateSim()` (island tightness), and `RING_GAP` /
+`RING_STRENGTH` (intra-island ring structure — each island is laid out in
+BFS-depth rings around its hub so edges radiate cleanly instead of cutting
+through nodes).
 
 ## Troubleshooting
 
