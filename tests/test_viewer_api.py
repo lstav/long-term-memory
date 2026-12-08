@@ -130,6 +130,16 @@ def test_edge_and_island_naming(api):
     assert isl2["name"] == "Gadget"  # label tie -> alphabetical
 
 
+def test_island_name_property_names_the_island(api):
+    a = ltm.create_node(TENANT, "Widget", {"name": "a"})
+    b = ltm.create_node(TENANT, "Gadget", {"name": "b"})
+    ltm.create_edge(TENANT, a, b, "USES")
+    ltm.update_node(TENANT, a, {"island_name": "The test stack"})
+    body = requests.get(api + "/api/graph", headers=AUTH).json()
+    isl = next(i for i in body["islands"] if i["size"] == 2)
+    assert isl["name"] == "The test stack"
+
+
 def test_index_html_served(api):
     r = requests.get(api + "/")
     assert r.status_code == 200

@@ -42,6 +42,21 @@ the next poll.
   is fetched only when the graph actually changed. While the server/DB is
   down you get a `reconnecting…` banner and it auto-recovers.
 
+## Naming islands
+
+An island (connected component) is named automatically by its dominant node
+label. The agent can override that with an explicit name: any node in the
+component may carry an `island_name` property, and the viewer uses it as the
+island's name everywhere (sidebar island list, collapsed supernode `Name (N)`):
+
+    update_node(node_id, {"island_name": "The data pipeline"})
+
+When several members of one component carry names, the majority wins (ties
+alphabetical) — the same rule as derived labels. Empty string (`""`) clears
+the override (the derived name takes over); since `update_node` merges and
+never deletes, true removal uses `""` or `execute_cypher` with
+`REMOVE n.island_name`.
+
 ## API
 
 | Endpoint | Notes |

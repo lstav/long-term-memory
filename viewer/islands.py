@@ -25,6 +25,34 @@ def _union(parent: dict[str, str], a: str, b: str) -> None:
         parent[rb] = ra
 
 
+def _dominant(values: list[str]) -> str:
+    """Most common value; ties broken alphabetically."""
+    counts = Counter(values)
+    best = max(counts.values())
+    return sorted(value for value, c in counts.items() if c == best)[0]
+
+
+def _island_name(members: list[dict]) -> str:
+    """Agent-assigned name wins over the derived dominant label.
+
+    A member names its whole connected component via its ``island_name``
+    property (non-empty string). If several members carry conflicting
+    names, the majority wins (ties alphabetical) — the same rule as
+    derived labels.
+    """
+    assigned = []
+    for m in members:
+        value = (m.get("properties") or {}).get("island_name")
+        if isinstance(value, str) and value:
+            assigned.append(value)
+    if assigned:
+        return _dominant(assigned)
+    labels = [m["label"] for m in members if m.get("label")]
+    if labels:
+        return _dominant(labels)
+    return "Island"
+
+
 def compute_islands(nodes: list[dict], edges: list[dict]) -> tuple[list[dict], dict[str, str]]:
     """Group nodes into islands (connected components).
 
@@ -48,13 +76,7 @@ def compute_islands(nodes: list[dict], edges: list[dict]) -> tuple[list[dict], d
 
     islands = []
     for members in groups.values():
-        labels = [m["label"] for m in members if m.get("label")]
-        if labels:
-            counts = Counter(labels)
-            best = max(counts.values())
-            name = sorted(label for label, c in counts.items() if c == best)[0]
-        else:
-            name = "Island"
+        name = _island_name(members)
         islands.append({"name": name, "size": len(members), "_members": [m["id"] for m in members]})
 
     islands.sort(key=lambda island: (-island["size"], island["name"]))

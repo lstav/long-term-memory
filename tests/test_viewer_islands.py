@@ -3,8 +3,11 @@
 from viewer.islands import compute_islands
 
 
-def n(i, label=None):
-    return {"id": str(i), "label": label}
+def n(i, label=None, island_name=None):
+    node = {"id": str(i), "label": label}
+    if island_name is not None:
+        node["properties"] = {"island_name": island_name}
+    return node
 
 
 def test_two_components_plus_orphan():
@@ -62,3 +65,35 @@ def test_edge_with_unknown_endpoint_is_ignored():
 
 def test_empty_graph():
     assert compute_islands([], []) == ([], {})
+
+
+def test_island_name_property_overrides_derived_name():
+    nodes = [n(1, "A", island_name="The data pipeline"), n(2, "A")]
+    edges = [{"source": "1", "target": "2"}]
+    islands, _ = compute_islands(nodes, edges)
+    assert islands[0]["name"] == "The data pipeline"
+
+
+def test_island_name_majority_wins_over_conflict():
+    nodes = [
+        n(1, "X", island_name="Alpha"),
+        n(2, "X", island_name="Alpha"),
+        n(3, "X", island_name="Bravo"),
+    ]
+    edges = [{"source": "1", "target": "2"}, {"source": "2", "target": "3"}]
+    islands, _ = compute_islands(nodes, edges)
+    assert islands[0]["name"] == "Alpha"
+
+
+def test_island_name_tie_breaks_alphabetically():
+    nodes = [n(1, "X", island_name="Zeta"), n(2, "X", island_name="Alpha")]
+    edges = [{"source": "1", "target": "2"}]
+    islands, _ = compute_islands(nodes, edges)
+    assert islands[0]["name"] == "Alpha"
+
+
+def test_empty_island_name_falls_back_to_derived_label():
+    nodes = [n(1, "A", island_name=""), n(2, "A")]
+    edges = [{"source": "1", "target": "2"}]
+    islands, _ = compute_islands(nodes, edges)
+    assert islands[0]["name"] == "A"
