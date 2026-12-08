@@ -14,6 +14,9 @@ htmlcov/
 .env
 tokens.json
 
+# Superpowers design docs (specs/plans) — keep local-only
+docs/superpowers/
+
 # Memgraph data directory (if using a bind mount instead of the named volume)
 memgraph_data/
 
