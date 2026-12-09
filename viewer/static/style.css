@@ -34,6 +34,7 @@ body.sidebar-collapsed .float-bar { display:flex; gap:2px; align-items:center; }
 .pill { border:1px solid var(--line); background:none; color:var(--text); font-size:11px; padding:4px 9px; border-radius:999px; cursor:pointer; }
 .pill:hover { background:var(--hover); }
 .pill.active { background:var(--accent); border-color:var(--accent); color:#fff; }
+.search-mode { display:flex; gap:6px; margin-bottom:6px; }
 .bar-sep { width:1px; align-self:stretch; background:var(--line); margin:2px 4px; }
 #bar-replay { display:flex; align-items:center; gap:2px; flex-basis:100%; }
 #bar-replay input[type=range] { width:140px; }

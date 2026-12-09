@@ -16,6 +16,7 @@ import pytest
 import requests
 
 import servers.long_term_memory as ltm
+import viewer.search as vsearch  # noqa: F401 — importing loads the repo .env (dotenv)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TENANT = "test_viewer"
@@ -38,6 +39,7 @@ def api(tmp_path):
     env["LTPM_TOKENS_FILE"] = str(store)
     env["HOST"] = "127.0.0.1"
     env["PORT"] = str(port)
+    env["LTPM_CHROMA_DIR"] = str(tmp_path / "chroma")
     proc = subprocess.Popen(
         [sys.executable, "viewer_server.py"],
         cwd=REPO_ROOT,
@@ -138,6 +140,44 @@ def test_island_name_property_names_the_island(api):
     body = requests.get(api + "/api/graph", headers=AUTH).json()
     isl = next(i for i in body["islands"] if i["size"] == 2)
     assert isl["name"] == "The test stack"
+
+
+def _embedder_configured() -> bool:
+    # importing viewer.search loads the repo .env (gitignored) via python-dotenv
+    return bool(os.environ.get("LTPM_EMBED_URL", "").strip()) and bool(
+        os.environ.get("LTPM_EMBED_MODEL", "").strip())
+
+
+requires_embedder = pytest.mark.skipif(
+    not _embedder_configured(), reason="embedding backend not configured")
+
+
+def test_search_requires_auth(api):
+    r = requests.post(api + "/api/search", json={"q": "anything"})
+    assert r.status_code == 401
+    assert r.json() == {"error": "unauthorized"}
+
+
+def test_search_empty_query(api):
+    r = requests.post(api + "/api/search", json={"q": "   "}, headers=AUTH)
+    assert r.status_code == 200
+    body = r.json()
+    assert set(body) == {"results", "count", "model"}
+    assert body["results"] == [] and body["count"] == 0
+
+
+@requires_embedder
+def test_search_semantic_roundtrip(api):
+    a = ltm.create_node(TENANT, "Device", {"name": "DGX Spark", "facts": "GB10 Grace Blackwell superchip"})
+    ltm.create_node(TENANT, "Recipe", {"name": "Banana bread", "steps": "mix, bake, serve"})
+    r = requests.post(api + "/api/search", json={"q": "superchip hardware machine"}, headers=AUTH)
+    assert r.status_code == 200
+    body = r.json()
+    assert body["count"] > 0
+    top = body["results"][0]
+    assert top["id"] == a
+    assert 0.0 <= top["score"] <= 1.0
+    assert set(top) == {"id", "score", "name", "label"}
 
 
 def test_index_html_served(api):

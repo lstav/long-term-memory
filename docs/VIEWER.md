@@ -24,7 +24,8 @@ the next poll.
   bounded domain (per-island anchor gravity + d3-force), toggleable
   show/hide, stable colors and positions across reloads.
 - **Search** — case-insensitive over node name, label, and property values;
-  matches highlighted, non-matches dimmed; click a result to pan+zoom.
+  matches highlighted, non-matches dimmed; click a result to pan+zoom. A
+  mode toggle switches to **semantic** search (embeddings-ranked; see below).
 - **Node detail** — click a node: label, name, element id (copyable), all
   properties (nested JSON collapsible), and incident edges (click to jump).
 - **Titles** — toggle per-node labels (`name` property, fallback to label).
@@ -57,12 +58,44 @@ the override (the derived name takes over); since `update_node` merges and
 never deletes, true removal uses `""` or `execute_cypher` with
 `REMOVE n.island_name`.
 
+## Semantic search
+
+The search box has a two-mode toggle: **keyword** (default; instant,
+client-side substring filter over name/label/properties) and **semantic**
+(meaning-based ranking, computed server-side). Semantic mode embeds your
+query through a pluggable embeddings backend (Ollama-native or
+OpenAI-compatible) and ranks nodes by cosine similarity (top 10). Each
+node's embedded document is its name + label + properties; vectors live in
+a Chroma store under the Chroma dir, synced incrementally by content hash —
+they survive restarts and are rebuilt automatically if the embedding model
+changes.
+
+The embedding backend is configured entirely through the environment — no
+provider or local path is baked into the code. Set these in the environment
+(systemd unit, shell) or in a gitignored `.env` at the repo root (loaded
+automatically):
+
+| Variable | Meaning |
+|---|---|
+| `LTPM_EMBED_PROVIDER` | `ollama` (default; native `/api/embed`) or `openai` (any OpenAI-compatible embeddings API) |
+| `LTPM_EMBED_URL` | server base; for `openai`, include the version prefix the provider expects (e.g. `https://api.openai.com/v1`, `http://localhost:1234/v1`) |
+| `LTPM_EMBED_MODEL` | embedding model name |
+| `LTPM_EMBED_API_KEY` | optional bearer token (`openai` provider only) |
+| `LTPM_CHROMA_DIR` | vector store directory (default `/data/text/chroma/ltpm_memory/`) |
+
+URL and model are required; without them semantic search returns 503 while
+keyword mode keeps working. The mode choice is remembered per browser;
+semantic results show a similarity percentage and highlight the canvas like
+keyword matches. If the embedder is unreachable you get an inline "semantic
+search unavailable" note — keyword mode is unaffected.
+
 ## API
 
 | Endpoint | Notes |
 |---|---|
 | `GET /api/graph` | full snapshot: nodes (+island), edges, islands; 401/503 |
 | `GET /api/graph/changed?etag=` | `{"changed": bool, "etag": str}` — etag is a sha256 over the FULL canonical graph content (ids, labels, types, all properties), so property-only edits flip it too |
+| `POST /api/search` | body `{"q": "..."}` → `{"results": [{"id","score","name","label"}], "count", "model"}`; semantic search (Ollama embeddings → Chroma); 401 unauth, 503 if the embedder is down |
 
 ## Options (Animation & views)
 

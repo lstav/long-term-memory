@@ -144,7 +144,10 @@ islands (connected components) you can show/hide or **collapse to a single
 node**, text search, pan/zoom, node detail, and titles toggle. Optional
 visualizations, all toggleable: **hub glow, live-diff pulse, island orbit
 (with orbit lines), path finder, focus/ego mode, minimap, temporal
-replay**, and per-edge-type filters. Same token store as the MCP:
+replay**, and per-edge-type filters. Search has a keyword/semantic toggle —
+semantic mode embeds queries through a pluggable embeddings backend
+(Ollama-native or OpenAI-compatible, configured by environment) and ranks
+nodes by similarity (Chroma-backed index). Same token store as the MCP:
 
     python viewer_server.py        # http://0.0.0.0:9294
 

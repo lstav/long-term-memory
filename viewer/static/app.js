@@ -41,6 +41,7 @@ const state = {
   titlesOn: true,
   selectedId: null,
   search: "",
+  searchMode: localStorage.getItem("ltpm.viewer.searchmode") === "semantic" ? "semantic" : "keyword",
   transform: d3.zoomIdentity,
   dark: (localStorage.getItem("ltpm.viewer.dark") ??
          (window.matchMedia("(prefers-color-scheme: dark)").matches ? "1" : "0")) === "1",
@@ -73,6 +74,7 @@ let zoomBehavior = null;
 let canvas = null, ctx = null, width = 0, height = 0, dpr = 1;
 let tickCap = 0, tickCount = 0;
 let searchTimer = null, pollTimer = null, booted = false, down = false;
+let semSeq = 0, semanticResults = [], semanticError = "", semanticPending = false;
 let rotPhase = 0, orbitPhase = 0, animLast = 0, animRAF = null;
 let miniView = null; // {cx, cy, k} world->minimap mapping
 
@@ -1150,11 +1152,14 @@ function bindControls() {
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => {
       state.search = search.value.trim();
-      computeMatches();
-      renderResults();
-      render();
-    }, 200);
+      if (state.searchMode === "semantic") semanticSearch(state.search);
+      else { computeMatches(); renderResults(); render(); }
+    }, state.searchMode === "semantic" ? 450 : 200);
   });
+
+  document.getElementById("mode-kw").addEventListener("click", () => setSearchMode("keyword"));
+  document.getElementById("mode-sem").addEventListener("click", () => setSearchMode("semantic"));
+  setSearchMode(state.searchMode, true);
 
   document.getElementById("titles").addEventListener("change", (ev) => setTitles(ev.target.checked));
 
@@ -1214,6 +1219,53 @@ function bindControls() {
   });
 }
 
+function setSearchMode(mode, initial = false) {
+  if (!initial && state.searchMode === mode) return;
+  state.searchMode = mode;
+  localStorage.setItem("ltpm.viewer.searchmode", mode);
+  document.getElementById("mode-kw").classList.toggle("active", mode === "keyword");
+  document.getElementById("mode-sem").classList.toggle("active", mode === "semantic");
+  document.getElementById("search").placeholder =
+    mode === "semantic" ? "describe what you mean…" : "name, label, property…";
+  if (initial) return;
+  clearTimeout(searchTimer);
+  state.search = document.getElementById("search").value.trim();
+  if (!state.search) { matchSet = null; semanticResults = []; semanticError = ""; renderResults(); render(); return; }
+  if (mode === "semantic") semanticSearch(state.search);
+  else { computeMatches(); renderResults(); render(); }
+}
+
+async function semanticSearch(q) {
+  const seq = ++semSeq;
+  semanticError = "";
+  semanticResults = [];
+  semanticPending = Boolean(q);
+  renderResults();
+  if (!q) { matchSet = null; render(); return; }
+  try {
+    const res = await fetch("/api/search", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${state.token}` },
+      body: JSON.stringify({ q }),
+    });
+    if (seq !== semSeq) return;
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const data = await res.json();
+    if (seq !== semSeq) return;
+    semanticResults = data.results || [];
+    semanticPending = false;
+    matchSet = new Set(semanticResults.map((r) => r.id));
+  } catch (err) {
+    if (seq !== semSeq) return;
+    semanticResults = [];
+    semanticPending = false;
+    matchSet = null;
+    semanticError = "semantic search unavailable";
+  }
+  renderResults();
+  render();
+}
+
 function computeMatches() {
   if (!state.search) { matchSet = null; return; }
   const q = state.search.toLowerCase();
@@ -1231,6 +1283,21 @@ function renderResults() {
   const box = document.getElementById("search-results");
   box.innerHTML = "";
   if (!state.search) return;
+  if (state.searchMode === "semantic") {
+    if (semanticPending) {
+      box.append(el("div", { class: "result-row muted" }, "embedding…"));
+      return;
+    }
+    for (const r of semanticResults) {
+      const n = state.nodes.get(r.id);
+      const text = n ? `${titleOf(n)} — ${n.label || "unlabeled"}` : `${r.name || r.id}`;
+      const row = el("div", { class: "result-row" }, `${text} · ${(r.score * 100).toFixed(0)}%`);
+      row.addEventListener("click", () => { if (state.nodes.has(r.id)) zoomToNode(r.id); });
+      box.append(row);
+    }
+    if (!semanticResults.length) box.append(el("div", { class: "result-row muted" }, semanticError || "no matches"));
+    return;
+  }
   const matches = [...state.nodes.values()].filter((n) => matchSet && matchSet.has(n.id)).slice(0, 50);
   for (const n of matches) {
     const row = el("div", { class: "result-row" }, `${titleOf(n)} — ${n.label || "unlabeled"}`);
