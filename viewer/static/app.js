@@ -76,6 +76,7 @@ let tickCap = 0, tickCount = 0;
 let searchTimer = null, pollTimer = null, booted = false, down = false;
 let semSeq = 0, semanticResults = [], semanticError = "", semanticPending = false;
 let rotPhase = 0, orbitPhase = 0, animLast = 0, animRAF = null;
+let followSelected = false, zoomTransitioning = false;
 let miniView = null; // {cx, cy, k} world->minimap mapping
 
 // Each island spins slowly around its own axis (its anchor): adjacent
@@ -123,6 +124,7 @@ function animFrame(now) {
     animLast = 0;
   }
   const effectsActive = pruneEffects(now);
+  followCenter(); // no-op unless following and the node moved (epsilon-guarded)
   render();
   if (moving || effectsActive) animRAF = requestAnimationFrame(animFrame);
 }
@@ -621,7 +623,13 @@ function render() {
 function bindZoom() {
   zoomBehavior = d3.zoom()
     .scaleExtent([0.1, 8])
-    .on("zoom", (ev) => { state.transform = ev.transform; render(); });
+    .on("zoom", (ev) => {
+      // follow camera: user drag/touch cancels follow; wheel and programmatic
+      // transforms (sourceEvent null) never do
+      if (followSelected && ev.sourceEvent && ev.sourceEvent.type !== "wheel") followSelected = false;
+      state.transform = ev.transform;
+      render();
+    });
   d3.select(canvas).call(zoomBehavior);
   d3.select(canvas).on("dblclick.zoom", null); // dbl-click is reserved for focus mode
 }
@@ -647,12 +655,30 @@ function fitView() {
   applyTransform(d3.zoomIdentity.translate(width / 2 - k * cx, height / 2 - k * cy).scale(k));
 }
 
+// Follow camera: keep the selected node centered (translate only — the user's
+// zoom level is preserved). Drag-panning cancels; wheel never does. Tracking
+// runs every animation frame while the selected node moves — no rounding gate:
+// integer-pixel stepping read as visible jiggle at zoom.
+function followCenter() {
+  if (!followSelected || !state.selectedId) return;
+  const n = state.nodes.get(state.selectedId);
+  if (!n) return;
+  const p = displayXY(n);
+  const k = state.transform.k;
+  applyTransform(d3.zoomIdentity.translate(width / 2 - k * p.x, height / 2 - k * p.y).scale(k));
+}
+
 function zoomToNode(id) {
   const n = state.nodes.get(id);
   if (!n) return;
   const p = displayXY(n);
   const k = 1.4;
+  zoomTransitioning = true;
   d3.select(canvas).transition().duration(300)
+    .on("end interrupt", () => {
+      zoomTransitioning = false;
+      if (followSelected) followCenter(); // acquisition snap, deferred past the transition
+    })
     .call(zoomBehavior.transform,
           d3.zoomIdentity.translate(width / 2 - k * p.x, height / 2 - k * p.y).scale(k));
   selectNode(id);
@@ -662,6 +688,8 @@ function zoomToNode(id) {
 
 function selectNode(id) {
   state.selectedId = id;
+  followSelected = true;
+  if (!zoomTransitioning) followCenter();
   renderDetail();
   render();
 }
@@ -669,6 +697,7 @@ function selectNode(id) {
 function deselect() {
   if (state.selectedId === null) return;
   state.selectedId = null;
+  followSelected = false;
   hideDetail();
   render();
 }
